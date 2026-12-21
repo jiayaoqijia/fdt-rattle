@@ -1,0 +1,37 @@
+-- Copyright 2026 The fdt-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The specification gives each recursion as many steps as there are bytes. Here is why that is enough, once for all of
+-- them: `body` is one step, and it goes on only with shorter lists.
+
+from Prim.Native.Nat use suc, zero
+from Rattle.fdt.specs.Views use few
+from RattleGenerated.Prelude use List, [], length, refl, ℕ, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌
+from std.Path use sym, ◌∙◌
+
+mod _ {S R : Type 0} (run : ℕ → S → List ℕ → R) (body : (S → List ℕ → R) → S → List ℕ → R)
+    (unrolls : (n : ℕ) (s : S) (bytes : List ℕ) → run (suc n) s bytes ≡ body (run n) s bytes)
+    (at_end : (f : S → List ℕ → R) (s : S) → run 0 s [] ≡ body f s [])
+    (is_local : (f g : S → List ℕ → R) (s : S) (bytes : List ℕ)
+      → ((t : S) (rest : List ℕ) → length rest < length bytes → f t rest ≡ g t rest)
+      → body f s bytes ≡ body g s bytes) where
+
+  pub enough : (a b : ℕ) (s : S) (bytes : List ℕ) → length bytes ≤ a → length bytes ≤ b
+      → run a s bytes ≡ run b s bytes
+  enough zero zero _ _ _ _ = refl
+  enough zero (suc b) s [] _ _ = at_end (run b) s ∙ sym (unrolls b s [])
+  enough zero (suc _) _ (_ ∷ _) few _ = absurd (omega few)
+  enough (suc a) zero s [] _ _ = unrolls a s [] ∙ sym (at_end (run a) s)
+  enough (suc _) zero _ (_ ∷ _) _ few = absurd (omega few)
+  enough (suc a) (suc b) s bytes one other =
+      unrolls a s bytes
+      ∙ is_local (run a) (run b) s bytes (λ t rest less. enough a b t rest (omega (less, one)) (omega (less, other)))
+      ∙ sym (unrolls b s bytes)
+
+  pub one_step : (s : S) (bytes : List ℕ) → run (length bytes) s bytes ≡ body (λ t rest. run (length rest) t rest) s
+    bytes
+  one_step s [] = at_end (λ t rest. run (length rest) t rest) s
+  one_step s (x ∷ rest) =
+      unrolls (length rest) s (x ∷ rest)
+      ∙ is_local (run (length rest)) (λ t more. run (length more) t more) s (x ∷ rest)
+        (λ t more less. enough (length rest) (length more) t more (omega less) omega)

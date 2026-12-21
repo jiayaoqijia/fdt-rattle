@@ -1,0 +1,185 @@
+-- Copyright 2026 The fdt-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What each loop keeps, and why it ends.
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.fdt.crate.given {𝓁} as asked_for
+from Rattle.fdt.crate.proofs.Paths use Agrees, Left
+from Rattle.fdt.crate.proofs.Scans use NoZero, NotYet, Trims
+from Rattle.fdt.specs.Blocks use ends_reserved, entries
+from Rattle.fdt.specs.Laws.Tokens use Climbed
+from Rattle.fdt.specs.Nodes use
+    children, children_in, closes, contents, first_of, has_root, is_end, parts, past_node, properties,
+    properties_in, property, same, sound_properties, split, walk
+from Rattle.fdt.specs.Values use all_aliases, any, cpus_in, find_compatible, find_phandle, has_phandle, is_compatible
+from Rattle.fdt.specs.Views use all_here, at
+from RattleGenerated.Prelude use length, ◌+◌, ◌-◌, ◌≡◌, ◌≤◌
+from package.text.TextBytes use bytes
+
+abbrev pub parsing-zero_at : asked_for.parsing-zero_at-given
+parsing-zero_at = record {
+  bytes = λ now. NoZero now.bytes.now now.i;
+  bytes-measure = λ now. length now.bytes - now.i;
+}
+
+abbrev pub path-before : asked_for.path-before-given
+path-before = record {
+  bytes = λ now. NotYet now.byte now.bytes.now now.i;
+  bytes-measure = λ now. length now.bytes - now.i;
+}
+
+abbrev pub node-text : asked_for.node-text-given
+node-text = record {
+  zeros = λ now. Trims now.value.now now.size;
+  zeros-measure = λ now. now.size;
+}
+
+-- ---- Loops over tokens: what is asked of all bytes is what is asked of the rest.
+
+abbrev pub walk-contents : asked_for.walk-contents-given
+walk-contents = record {
+  tokens = λ now. contents now.body.now ≡ contents now.rest.now;
+  tokens-measure = λ now. length now.rest;
+}
+
+abbrev pub walk-past_node : asked_for.walk-past_node-given
+walk-past_node = record {
+  tokens = λ now.
+      (past_node (length now.bytes.now) 0 now.bytes.now ≡ past_node (length now.rest.now) now.inner now.rest.now)
+      × (now.inner + length now.rest.now ≤ length now.bytes.now);
+  tokens-measure = λ now. length now.rest;
+}
+
+abbrev pub walk-step : asked_for.walk-step-given
+walk-step = record {
+  tokens = λ now. Climbed now.tree.now now.bytes.now now.args.within.old now.rest.now now.within.old;
+  tokens-measure = λ now. length now.rest;
+}
+
+abbrev pub walk-ends_reserved : asked_for.walk-ends_reserved-given
+walk-ends_reserved = record {
+  entries = λ now.
+      ends_reserved (length now.bytes.now) now.bytes.now ≡ ends_reserved (length now.rest.now) now.rest.now;
+  entries-measure = λ now. length now.rest;
+}
+
+abbrev pub walk-sound_properties : asked_for.walk-sound_properties-given
+walk-sound_properties = record {
+  tokens = λ now.
+      sound_properties (length now.body.now) now.strings.now now.body.now
+      ≡ sound_properties (length now.rest.now) now.strings.now now.rest.now;
+  tokens-measure = λ now. length now.rest;
+}
+
+abbrev pub walk-is_end : asked_for.walk-is_end-given
+walk-is_end = record {
+  tokens = λ now. is_end (length now.bytes.now) now.bytes.now ≡ is_end (length now.rest.now) now.rest.now;
+  tokens-measure = λ now. length now.rest;
+}
+
+abbrev pub walk-closes : asked_for.walk-closes-given
+walk-closes = record {
+  tokens = λ now.
+      (closes (length now.bytes.now) 0 now.strings.now now.bytes.now
+        ≡ closes (length now.rest.now) now.inner now.strings.now now.rest.now)
+      × (now.inner + length now.rest.now ≤ length now.bytes.now);
+  tokens-measure = λ now. length now.rest;
+}
+
+abbrev pub walk-has_root : asked_for.walk-has_root-given
+walk-has_root = record {
+  tokens = λ now.
+      has_root (length now.bytes.now) now.strings.now now.bytes.now
+      ≡ has_root (length now.rest.now) now.strings.now now.rest.now;
+  tokens-measure = λ now. length now.rest;
+}
+
+abbrev pub node-impl-Iterator-for-Properties-a-next : asked_for.node-impl-Iterator-for-Properties-a-next-given
+node-impl-Iterator-for-Properties-a-next = record {
+  tokens = λ now.
+      properties_in (length now.rest.now) now.fields_of-self.strings.now now.rest.now ≡ now.self.old;
+  tokens-measure = λ now. length now.rest;
+}
+
+abbrev pub node-impl-Iterator-for-Children-b-a-next : asked_for.node-impl-Iterator-for-Children-b-a-next-given
+node-impl-Iterator-for-Children-b-a-next = record {
+  tokens = λ now. children_in (length now.rest.now) now.fields_of-self.parent now.rest.now ≡ now.self.old;
+  tokens-measure = λ now. length now.rest;
+}
+
+-- ---- Searches: what is asked of the whole list is what is asked of the rest.
+
+abbrev pub impl-Fdt-a-find_phandle : asked_for.impl-Fdt-a-find_phandle-given
+impl-Fdt-a-find_phandle = record {
+  loop-node = λ now.
+      find_phandle now.self.now now.phandle ≡ first_of (has_phandle now.phandle) now.node-iterator;
+}
+
+abbrev pub impl-Fdt-a-find_compatible : asked_for.impl-Fdt-a-find_compatible-given
+impl-Fdt-a-find_compatible = record {
+  loop-node = λ now.
+      find_compatible now.self.now (all_here now.with.now)
+      ≡ first_of (is_compatible (all_here now.with.now)) now.node-iterator;
+}
+
+abbrev pub node-impl-FdtNode-b-a-first_named : asked_for.node-impl-FdtNode-b-a-first_named-given
+node-impl-FdtNode-b-a-first_named = record {
+  loop-property = λ now.
+      property now.self now.name.now ≡ first_of (λ it. same it.name now.name.now) now.property-iterator;
+}
+
+abbrev pub node-is_among : asked_for.node-is_among-given
+node-is_among = record {
+  loop-it = λ now.
+      any (same now.text.now) (all_here now.wanted.now) ≡ any (same now.text.now) (all_here now.it-iterator);
+}
+
+abbrev pub node-is_compatible : asked_for.node-is_compatible-given
+node-is_compatible = record {
+  loop-text = λ now.
+      is_compatible (all_here now.wanted.now) now.node
+      ≡ any (λ it. any (same it) (all_here now.wanted.now)) now.text-iterator;
+}
+
+abbrev pub standard_nodes-impl-Iterator-for-AllAliases-a-next :
+    asked_for.standard_nodes-impl-Iterator-for-AllAliases-a-next-given
+standard_nodes-impl-Iterator-for-AllAliases-a-next = record {
+  properties = λ now. all_aliases now.fields_of-self.properties ≡ now.args.self.old;
+  properties-measure = λ now. length now.fields_of-self.properties;
+}
+
+abbrev pub standard_nodes-impl-Iterator-for-Cpus-b-a-next :
+    asked_for.standard_nodes-impl-Iterator-for-Cpus-b-a-next-given
+standard_nodes-impl-Iterator-for-Cpus-b-a-next = record {
+  children = λ now. cpus_in now.parent now.children ≡ now.self.old;
+  children-measure = λ now. length now.children;
+}
+
+-- ---- Paths
+
+abbrev pub path-count : asked_for.path-count-given
+path-count = record {
+  parts = λ now.
+      (length (split now.path.now) + 1 ≡ now.n + length (split now.rest.now))
+      × (now.n + length now.rest.now ≤ 1 + length now.path.now);
+  parts-measure = λ now. length now.rest;
+}
+
+abbrev pub path-part : asked_for.path-part-given
+path-part = record {
+  parts = λ now. at (split now.path.now) now.index ≡ at (split now.rest.now) now.i;
+  parts-measure = λ now. length now.rest;
+}
+
+abbrev pub path-impl-Iterator-for-NodesAt-b-a-p-next : asked_for.path-impl-Iterator-for-NodesAt-b-a-p-next-given
+path-impl-Iterator-for-NodesAt-b-a-p-next = record {
+  nodes = λ now.
+      (Left now.fields_of-self.tree.now now.fields_of-self.route now.fields_of-self.within now.fields_of-self.rest.now
+        ≡ now.args.self.old)
+      × Agrees now.fields_of-self.route now.fields_of-self.rest.now now.fields_of-self.within;
+  nodes-measure = λ now.
+      length (walk (length now.fields_of-self.rest.now) now.fields_of-self.tree.now now.fields_of-self.within
+        now.fields_of-self.rest.now);
+}

@@ -1,0 +1,193 @@
+-- Copyright 2026 The fdt-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The parts of a flattened device tree, from the Devicetree Specification, version 0.4, chapter 5. A byte is a number
+-- below 256, and a text is the list of its bytes.
+
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Text.Str use is_utf8
+from Rattle.fdt.types use FdtError, BadBlocks, BadMagic, BadVersion, BufferTooSmall
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false, leb, length, ltb, not, take, true,
+    ℕ, ◌%◌, ◌&&◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌∷◌
+
+-- ---- Numbers, which are big-endian (5.2)
+
+abbrev pub number_from : ℕ → List ℕ → ℕ
+number_from n [] = n
+number_from n (byte ∷ rest) = number_from (n * 256 + byte) rest
+
+abbrev pub number : List ℕ → ℕ
+number = number_from 0
+
+-- The number in the next `size` bytes, and what is after it
+abbrev pub read : (size : ℕ) → List ℕ → Option (ℕ × List ℕ)
+read size bytes = cond (leb size (length bytes)) (Some (number (take size bytes), drop size bytes)) None
+
+-- ---- Texts
+
+-- What is before the first zero
+abbrev pub before_zero : List ℕ → Option (List ℕ)
+before_zero [] = None
+before_zero (byte ∷ rest) =
+    cond (eqb byte 0) (Some []) (elim (before_zero rest) [ None ↦ None | Some text ↦ Some (byte ∷ text) ])
+
+-- A text that ends with a zero, which isn't part of it. It has to be UTF-8, as every ASCII text is.
+unfoldable pub text_at : List ℕ → Option (List ℕ)
+text_at bytes = elim (before_zero bytes) [ None ↦ None | Some text ↦ cond (is_utf8 text) (Some text) None ]
+
+-- ---- The header (5.2)
+
+abbrev pub header_size : ℕ
+header_size = 40
+
+-- The header has ten numbers of four bytes.
+abbrev pub field : (index : ℕ) → List ℕ → ℕ
+field index bytes = number (take 4 (drop (4 * index) bytes))
+
+abbrev pub magic : List ℕ → ℕ
+magic = field 0
+
+abbrev pub totalsize : List ℕ → ℕ
+totalsize = field 1
+
+abbrev pub off_dt_struct : List ℕ → ℕ
+off_dt_struct = field 2
+
+abbrev pub off_dt_strings : List ℕ → ℕ
+off_dt_strings = field 3
+
+abbrev pub off_mem_rsvmap : List ℕ → ℕ
+off_mem_rsvmap = field 4
+
+abbrev pub version : List ℕ → ℕ
+version = field 5
+
+abbrev pub last_comp_version : List ℕ → ℕ
+last_comp_version = field 6
+
+abbrev pub size_dt_strings : List ℕ → ℕ
+size_dt_strings = field 8
+
+abbrev pub size_dt_struct : List ℕ → ℕ
+size_dt_struct = field 9
+
+-- A block is after the header and within the total size, and starts at a multiple of `align` (5.1, 5.6).
+abbrev pub block_fits : (offset size align total : ℕ) → Bool
+block_fits offset size align total =
+    leb header_size offset && leb (offset + size) total && eqb (offset % align) 0
+
+abbrev pub blocks_fit : List ℕ → Bool
+blocks_fit bytes =
+    let total = totalsize bytes in
+    block_fits (off_mem_rsvmap bytes) 0 8 total
+    && block_fits (off_dt_struct bytes) (size_dt_struct bytes) 4 total
+    && block_fits (off_dt_strings bytes) (size_dt_strings bytes) 1 total
+
+abbrev pub slice : (offset size : ℕ) → List ℕ → List ℕ
+slice offset size bytes = take size (drop offset bytes)
+
+-- What the header says of the blocks: where each is, which gives its bytes. The size of the memory reservation block
+-- isn't stated, so it goes up to the end.
+pub record Tree : Type 0 where
+  pub total : ℕ
+  pub reserved : List ℕ
+  pub structure : List ℕ
+  pub strings : List ℕ
+
+-- The tree that the bytes hold, or what is wrong with the header. Version 17 is the one that chapter 5 describes. A
+-- later one can be read as such if it says so in `last_comp_version`.
+abbrev pub tree : List ℕ → Result Tree FdtError
+tree bytes =
+    cond (ltb (length bytes) header_size) (Err BufferTooSmall)
+      (cond (not (eqb (magic bytes) 0xd00dfeed)) (Err BadMagic)
+        (cond (ltb (length bytes) (totalsize bytes)) (Err BufferTooSmall)
+          (cond (not (leb 17 (version bytes) && leb (last_comp_version bytes) 17)) (Err BadVersion)
+            (cond (not (blocks_fit bytes)) (Err BadBlocks)
+              (Ok
+                (record {
+                  total = totalsize bytes;
+                  reserved = slice (off_mem_rsvmap bytes) (totalsize bytes - off_mem_rsvmap bytes) bytes;
+                  structure = slice (off_dt_struct bytes) (size_dt_struct bytes) bytes;
+                  strings = slice (off_dt_strings bytes) (size_dt_strings bytes) bytes;
+                }))))))
+
+-- ---- The memory reservation block (5.3)
+
+-- An address and a size, each of eight bytes, and what is after them
+abbrev pub entry : List ℕ → Option ((ℕ × ℕ) × List ℕ)
+entry bytes =
+    elim (read 8 bytes) [
+      None ↦ None
+    | Some address ↦ elim (read 8 address.1) [ None ↦ None | Some size ↦ Some ((address.0, size.0), size.1) ]
+    ]
+
+abbrev pub is_last : ℕ × ℕ → Bool
+is_last it = eqb it.0 0 && eqb it.1 0
+
+-- The entries before the one of two zeros, or before the end of the bytes
+abbrev pub entries : (fuel : ℕ) → List ℕ → List (ℕ × ℕ)
+entries zero _ = []
+entries (suc fuel) bytes =
+    elim (entry bytes) [ None ↦ [] | Some it ↦ cond (is_last it.0) [] (it.0 ∷ entries fuel it.1) ]
+
+-- Each entry takes some bytes, so there are fewer entries than bytes.
+abbrev pub reservations : List ℕ → List (ℕ × ℕ)
+reservations bytes = entries (length bytes) bytes
+
+-- There is an entry of two zeros.
+abbrev pub ends_reserved : (fuel : ℕ) → List ℕ → Bool
+ends_reserved zero _ = false
+ends_reserved (suc fuel) bytes =
+    elim (entry bytes) [ None ↦ false | Some it ↦ cond (is_last it.0) true (ends_reserved fuel it.1) ]
+
+-- ---- The structure block (5.4)
+
+pub data Token : Type 0 where
+  begin_node : (name : List ℕ) → Token
+  end_node : Token
+  prop : (value : List ℕ) (name_offset : ℕ) → Token
+  nop : Token
+  end : Token
+
+-- The size with the padding up to a multiple of four
+abbrev pub padded : ℕ → ℕ
+padded size = (size + 3) / 4 * 4
+
+-- What the token of this kind has after it, and what is after that and its padding
+abbrev pub token_of : (kind : ℕ) → List ℕ → Option (Token × List ℕ)
+token_of kind bytes =
+    cond (eqb kind 1)
+      (elim (text_at bytes) [
+        None ↦ None
+      | Some name ↦ Some (begin_node name, drop (padded (length name + 1)) bytes)
+      ])
+    (cond (eqb kind 2) (Some (end_node, bytes))
+    (cond (eqb kind 3)
+      (elim (read 4 bytes) [
+        None ↦ None
+      | Some size ↦
+          elim (read 4 size.1) [
+            None ↦ None
+          | Some place ↦
+              cond (leb size.0 (length place.1))
+                (Some (prop (take size.0 place.1) place.0, drop (padded size.0) place.1)) None
+          ]
+      ])
+    (cond (eqb kind 4) (Some (nop, bytes))
+    (cond (eqb kind 9) (Some (end, bytes)) None))))
+
+unfoldable pub token : List ℕ → Option (Token × List ℕ)
+token bytes = elim (read 4 bytes) [ None ↦ None | Some it ↦ token_of it.0 it.1 ]
+
+-- ---- The strings block (5.5)
+
+-- The text at an offset
+unfoldable pub string_at : (strings : List ℕ) (offset : ℕ) → Option (List ℕ)
+string_at strings offset = text_at (drop offset strings)
+
+-- All of its texts, up to one that isn't UTF-8 or has no zero after it
+abbrev pub texts : (fuel : ℕ) → List ℕ → List (List ℕ)
+texts zero _ = []
+texts (suc fuel) bytes =
+    elim (text_at bytes) [ None ↦ [] | Some text ↦ text ∷ texts fuel (drop (length text + 1) bytes) ]

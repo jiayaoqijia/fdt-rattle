@@ -1,0 +1,247 @@
+-- Copyright 2026 The fdt-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Loops that look for a byte
+
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Lemmas.Text.Str use test_in, test_out
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, drop_next, take_next
+from Rattle.core.specs.Text.Str use is_utf8
+from Rattle.core.specs.Text.Utf8 use IsUtf8
+from Rattle.core.specs.Traits.Cmp use is_eq, list_eq, nat_cmp
+from Rattle.fdt.specs.Blocks use before_zero, text_at
+from Rattle.fdt.specs.Nodes use before, same
+from Rattle.fdt.specs.Values use text, trimmed
+from Rattle.fdt.specs.Views use Bytes, IsZeroAt, few, here
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false, length, refl, take, true, ℕ, ◌++◌,
+    ◌+◌, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.List use elements, get_elem?, lengths
+from std.List use append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- Up to the first zero
+
+abbrev pub after : List ℕ → Option (List ℕ) → Option (List ℕ)
+after _ None = None
+after front (Some text) = Some (front ++ text)
+
+-- There is no zero in the first `i` bytes.
+abbrev pub NoZero : List ℕ → ℕ → Type 0
+NoZero bytes i = (i ≤ length bytes) × (before_zero bytes ≡ after (take i bytes) (before_zero (drop i bytes)))
+
+pub zero-start : (bytes : List ℕ) → NoZero bytes 0
+zero-start bytes = (omega, go (before_zero bytes))
+  where
+    go : (found : Option (List ℕ)) → found ≡ after [] found
+    go None = refl
+    go (Some _) = refl
+
+past-one : (x : ℕ) (rest : List ℕ) → ¬ (x ≡ 0) → before_zero (x ∷ rest) ≡ after [ x ] (before_zero rest)
+past-one x rest other = go (eqb x 0) refl (before_zero rest)
+  where
+    go : (is : Bool) → eqb x 0 ≡ is → (found : Option (List ℕ))
+        → cond is (Some []) (elim found [ None ↦ None | Some text ↦ Some (x ∷ text) ]) ≡ after [ x ] found
+    go true same _ = absurd (other (grind only (same)))
+    go false _ None = refl
+    go false _ (Some _) = refl
+
+after-after : (one two : List ℕ) (found : Option (List ℕ)) → after one (after two found) ≡ after (one ++ two) found
+after-after _ _ None = refl
+after-after one two (Some text) = ap Some (sym (append_assoc one two text))
+
+pub zero-next : (bytes : List ℕ) (i x : ℕ) → NoZero bytes i → get_elem? bytes i ≡ Some x → ¬ (x ≡ 0)
+    → NoZero bytes (i + 1)
+zero-next bytes i x before here other =
+    ( omega (at_bound bytes i here)
+    , before.1
+      ∙ ap (λ rest. after (take i bytes) (before_zero rest)) (drop_next bytes i here)
+      ∙ ap (after (take i bytes)) (past-one x (drop (i + 1) bytes) other)
+      ∙ after-after (take i bytes) [ x ] (before_zero (drop (i + 1) bytes))
+      ∙ ap (λ front. after front (before_zero (drop (i + 1) bytes))) (sym (take_next bytes i here))
+    )
+
+pub zero-found : (bytes : List ℕ) (i x : ℕ) → NoZero bytes i → get_elem? bytes i ≡ Some x → x ≡ 0
+    → IsZeroAt bytes (Some i)
+zero-found bytes i x before here is =
+    ( before.1
+      ∙ ap (λ rest. after (take i bytes) (before_zero rest)) (drop_next bytes i here)
+      ∙ ap (λ y. after (take i bytes) (before_zero (y ∷ drop (i + 1) bytes))) is
+      ∙ ap Some (append-nil (take i bytes))
+    , at_bound bytes i here
+    )
+
+pub zero-none : (bytes : List ℕ) (i : ℕ) → NoZero bytes i → length bytes ≤ i → IsZeroAt bytes None
+zero-none bytes i before all =
+    before.1 ∙ ap (λ rest. after (take i bytes) (before_zero rest)) (nothing bytes i all)
+  where
+    nothing : (list : List ℕ) (n : ℕ) → length list ≤ n → drop n list ≡ []
+    nothing list n few = grind (lengths, elements, few)
+
+-- The text before the zero, if it is UTF-8
+pub text-found : (bytes : List ℕ) (i : ℕ) → IsZeroAt bytes (Some i)
+    → text_at bytes ≡ cond (is_utf8 (take i bytes)) (Some (take i bytes)) None
+unfolding text_at
+text-found bytes i found =
+    ap (λ it. elim it [ None ↦ None | Some front ↦ cond (is_utf8 front) (Some front) None ]) found.0
+
+pub text-none : (bytes : List ℕ) → IsZeroAt bytes None → text_at bytes ≡ None
+unfolding text_at
+text-none bytes found = ap (λ it. elim it [ None ↦ None | Some front ↦ cond (is_utf8 front) (Some front) None ]) found
+
+-- ---- Up to a byte
+
+abbrev pub NotYet : ℕ → List ℕ → ℕ → Type 0
+NotYet byte list i = (i ≤ length list) × (before byte list ≡ take i list ++ before byte (drop i list))
+
+pub before-start : (byte : ℕ) (list : List ℕ) → NotYet byte list 0
+before-start _ _ = (omega, refl)
+
+pub before-next : (byte : ℕ) (list : List ℕ) (i x : ℕ) → NotYet byte list i → get_elem? list i ≡ Some x → ¬ (x ≡ byte)
+    → NotYet byte list (i + 1)
+before-next byte list i x known found other =
+    ( omega (at_bound list i found)
+    , known.1
+      ∙ ap (λ rest. take i list ++ before byte rest) (drop_next list i found)
+      ∙ ap (λ test. take i list ++ cond test [] (x ∷ before byte (drop (i + 1) list))) differs
+      ∙ sym (append_assoc (take i list) [ x ] (before byte (drop (i + 1) list)))
+      ∙ ap (λ front. front ++ before byte (drop (i + 1) list)) (sym (take_next list i found))
+    )
+  where
+    differs : eqb x byte ≡ false
+    differs = grind only (other)
+
+pub before-found : (byte : ℕ) (list : List ℕ) (i x : ℕ) → NotYet byte list i → get_elem? list i ≡ Some x → x ≡ byte
+    → take i list ≡ before byte list
+before-found byte list i x known found is = sym
+    (known.1
+    ∙ ap (λ rest. take i list ++ before byte rest) (drop_next list i found)
+    ∙ ap (λ test. take i list ++ cond test [] (x ∷ before byte (drop (i + 1) list))) equals
+    ∙ append-nil (take i list))
+  where
+    equals : eqb x byte ≡ true
+    equals = grind only (is)
+
+pub drop-all : {A : Type 0} (list : List A) (n : ℕ) → length list ≤ n → drop n list ≡ []
+drop-all [] zero _ = refl
+drop-all [] (suc _) _ = refl
+drop-all (_ ∷ _) zero few = absurd (omega few)
+drop-all (_ ∷ rest) (suc n) few = drop-all rest n (omega few)
+
+pub before-end : (byte : ℕ) (list : List ℕ) (i : ℕ) → NotYet byte list i → length list ≤ i
+    → take i list ≡ before byte list
+before-end byte list i known all = sym
+    (known.1
+    ∙ ap (λ rest. take i list ++ before byte rest) (drop-all list i all)
+    ∙ append-nil (take i list))
+
+-- ---- Zeros at the end
+
+pub take-all : {A : Type 0} (list : List A) → take (length list) list ≡ list
+take-all [] = refl
+take-all (x ∷ rest) = ap (λ more. x ∷ more) (take-all rest)
+
+pub trimmed-zero : (list : List ℕ) → trimmed (list ++ [ 0 ]) ≡ trimmed list
+trimmed-zero [] = refl
+trimmed-zero (x ∷ rest) =
+    ap (λ it. elim it [ [] ↦ cond (eqb x 0) [] [ x ] | next ∷ more ↦ x ∷ next ∷ more ]) (trimmed-zero rest)
+
+pub trimmed-other : (list : List ℕ) (x : ℕ) → ¬ (x ≡ 0) → trimmed (list ++ [ x ]) ≡ list ++ [ x ]
+trimmed-other [] x other = ap (λ test. cond test [] [ x ]) differs
+  where
+    differs : eqb x 0 ≡ false
+    differs = grind only (other)
+trimmed-other (y ∷ rest) x other =
+    ap (λ it. elim it [ [] ↦ cond (eqb y 0) [] [ y ] | next ∷ more ↦ y ∷ next ∷ more ]) (trimmed-other rest x other)
+    ∙ go (rest ++ [ x ]) (grind (lengths))
+  where
+    go : (list : List ℕ) → 1 ≤ length list
+        → elim list [ [] ↦ cond (eqb y 0) [] [ y ] | next ∷ more ↦ y ∷ next ∷ more ] ≡ y ∷ list
+    go [] some = absurd (omega some)
+    go (_ ∷ _) _ = refl
+
+next-taken : (list : List ℕ) (n : ℕ) {x : ℕ} → get_elem? list n ≡ Some x → take (suc n) list ≡ take n list ++ [ x ]
+next-taken list n found = (λ j. take (same_number j) list) ∙ take_next list n found
+  where
+    same_number : suc n ≡ n + 1
+    same_number = omega
+
+abbrev pub Trims : List ℕ → ℕ → Type 0
+Trims value size = (size ≤ length value) × (trimmed value ≡ trimmed (take size value))
+
+pub trims-start : (value : List ℕ) → Trims value (length value)
+trims-start value = (omega, ap trimmed (sym (take-all value)))
+
+pub trims-next : (value : List ℕ) (size less x : ℕ) → Trims value size → less ≡ size - 1 → 0 < size
+    → get_elem? value less ≡ Some x → x ≡ 0 → Trims value less
+trims-next value zero _ _ _ _ some _ _ = absurd (omega some)
+trims-next value (suc size) less x known is _ found zeros =
+    subst (Trims value) (sym same_size)
+      ( omega known.0
+      , known.1 ∙ ap trimmed (next-taken value size there ∙ ap (λ y. take size value ++ [ y ]) zeros)
+        ∙ trimmed-zero (take size value)
+      )
+  where
+    same_size : less ≡ size
+    same_size = omega is
+    there : get_elem? value size ≡ Some x
+    there = ap (get_elem? value) (sym same_size) ∙ found
+
+pub trims-end : (value : List ℕ) (size x : ℕ) → Trims value size → 0 < size → get_elem? value (size - 1) ≡ Some x
+    → ¬ (x ≡ 0) → take size value ≡ trimmed value
+trims-end value zero _ _ some _ _ = absurd (omega some)
+trims-end value (suc size) x known _ found other =
+    sym (known.1 ∙ ap trimmed (next-taken value size there) ∙ trimmed-other (take size value) x other
+        ∙ sym (next-taken value size there))
+  where
+    there : get_elem? value size ≡ Some x
+    there = ap (get_elem? value) omega ∙ found
+
+pub trims-nothing : (value : List ℕ) (size : ℕ) → Trims value size → ¬ (0 < size) → take size value ≡ trimmed value
+trims-nothing value zero known _ = sym known.1
+trims-nothing value (suc size) _ none = absurd (none omega)
+
+-- ---- Equal lists
+
+pub equal-same : (one other : List ℕ) → list_eq (λ x y. is_eq (nat_cmp x y)) one other ≡ same one other
+equal-same [] [] = refl
+equal-same [] (_ ∷ _) = refl
+equal-same (_ ∷ _) [] = refl
+equal-same (x ∷ one) (y ∷ other) = grind (equal-same one other)
+
+-- ---- What `from_utf8` says
+
+abbrev pub Reads : {E : Type 0} → List ℕ → Result Bytes E → Type 0
+Reads front found = elim found [ Ok text ↦ IsUtf8 front × (text.now ≡ front) | Err _ ↦ ¬ (IsUtf8 front) ]
+
+pub read-yes : {E : Type 0} {front wanted : List ℕ} {found : Result Bytes E} (it : Bytes) → Reads front found
+    → found ≡ Ok it → front ≡ wanted → Some it.now ≡ cond (is_utf8 wanted) (Some wanted) None
+read-yes {E} {front} {wanted} it reads is same =
+    let good : IsUtf8 front × (it.now ≡ front) = subst (Reads front) is reads in
+    ap Some (good.1 ∙ same) ∙ ap (λ test. cond test (Some wanted) None) (sym (test_in (subst IsUtf8 same good.0)))
+
+pub read-no : {E : Type 0} {front wanted : List ℕ} {found : Result Bytes E} (error : E) → Reads front found
+    → found ≡ Err error → front ≡ wanted → None ≡ cond (is_utf8 wanted) (Some wanted) None
+read-no {E} {front} {wanted} error reads is same = go (is_utf8 wanted) refl
+  where
+    bad : ¬ (IsUtf8 front)
+    bad = subst (Reads front) is reads
+    go : (test : Bool) → is_utf8 wanted ≡ test → None ≡ cond test (Some wanted) None
+    go true good = absurd (bad (subst IsUtf8 (sym same) (test_out wanted good)))
+    go false _ = refl
+
+pub reads-yes : {E : Type 0} {front : List ℕ} {found : Result Bytes E} (it : Bytes) → Reads front found
+    → found ≡ Ok it → (is_utf8 front ≡ true) × (it.now ≡ front)
+reads-yes {E} {front} it reads is =
+    let good : IsUtf8 front × (it.now ≡ front) = subst (Reads front) is reads in
+    (test_in good.0, good.1)
+
+pub reads-no : {E : Type 0} {front : List ℕ} {found : Result Bytes E} (error : E) → Reads front found
+    → found ≡ Err error → is_utf8 front ≡ false
+reads-no {E} {front} error reads is = go (is_utf8 front) refl
+  where
+    bad : ¬ (IsUtf8 front)
+    bad = subst (Reads front) is reads
+    go : (test : Bool) → is_utf8 front ≡ test → test ≡ false
+    go true good = absurd (bad (test_out front good))
+    go false _ = refl

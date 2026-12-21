@@ -1,0 +1,27 @@
+-- Copyright 2026 The fdt-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the contracts mean. `Blocks` and `Nodes` follow chapter 5 of the Devicetree Specification, version 0.4, and
+-- `Values` follows chapters 2 and 3 for what is in a property. They are functions from lists of bytes, and know nothing
+-- of how the code works. `Views` says how a contract sees what the code returns, `Writing` writes a tree, and `Laws`
+-- has
+-- what follows, first of all that a tree that was written is read back.
+
+mod specs where
+
+pub mod Blocks
+mod Examples
+pub mod Laws
+pub mod Nodes
+pub mod Values
+pub mod Views
+pub mod Writing
+
+pub use Rattle.core.specs.Traits.Iterator as iter
+pub use Rattle.core.specs.Traits.Iterator.Remaining as remaining
+pub from package.text.TextBytes use bytes
+pub from std.List use map
+unfoldable pub from Rattle.fdt.specs.Blocks use *
+unfoldable pub from Rattle.fdt.specs.Nodes use *
+unfoldable pub from Rattle.fdt.specs.Values use *
+unfoldable pub from Rattle.fdt.specs.Views use *

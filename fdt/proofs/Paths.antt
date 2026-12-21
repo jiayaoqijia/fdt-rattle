@@ -1,0 +1,333 @@
+-- Copyright 2026 The fdt-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The parts of a path, and how many of them the nodes agree with that the search is in
+
+from Prim.Native.Nat use suc, zero
+from Rattle.fdt.specs.Blocks use Token, Tree, begin_node, end, end_node, nop, prop, token
+from Rattle.fdt.specs.Laws.Tokens use few-places, map-length, next-walk
+from Rattle.fdt.specs.Nodes use
+    Node, Place, all_named, before, first, has, is_named, is_reached, names, node_at, nodes_of, parts, places,
+    put_first, same, split, those, walk, without_last
+from Rattle.fdt.specs.Views use Bytes, IsStep, Route, agreeing, arrives, few, fits, visited
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, min, refl, take, true, ℕ, ⊤, ◌&&◌,
+    ◌*◌, ◌++◌, ◌-◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.List use get_elem?, lengths
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- Names
+
+shorter-before : (byte : ℕ) (list : List ℕ) → ltb (length (before byte list)) (length list) ≡ has byte list
+shorter-before _ [] = refl
+shorter-before byte (x ∷ rest) = go (eqb x byte) (shorter-before byte rest)
+  where
+    go : (test : Bool) → ltb (length (before byte rest)) (length rest) ≡ has byte rest
+        → ltb (length (cond test [] (x ∷ before byte rest))) (length (x ∷ rest)) ≡ test || has byte rest
+    go true _ = grind
+    go false known = grind only (known)
+
+pub is-named-long : (part name : List ℕ) → length (before 64 part) < length part → is_named part name ≡ same part name
+is-named-long part name less =
+    ap (λ test. cond test (same part name) (same part (before 64 name)))
+      (sym (shorter-before 64 part) ∙ is_true)
+  where
+    is_true : ltb (length (before 64 part)) (length part) ≡ true
+    is_true = grind only (less)
+
+pub is-named-short : (part name : List ℕ) → length part ≤ length (before 64 part)
+    → is_named part name ≡ same part (before 64 name)
+is-named-short part name fits =
+    ap (λ test. cond test (same part name) (same part (before 64 name)))
+      (sym (shorter-before 64 part) ∙ is_false)
+  where
+    is_false : ltb (length (before 64 part)) (length part) ≡ false
+    is_false = grind only (fits)
+
+-- ---- The parts of a path
+
+pub before-fits : (byte : ℕ) (list : List ℕ) → length (before byte list) ≤ length list
+before-fits _ [] = omega
+before-fits byte (x ∷ rest) = go (eqb x byte) (before-fits byte rest)
+  where
+    go : (test : Bool) → length (before byte rest) ≤ length rest
+        → length (cond test [] (x ∷ before byte rest)) ≤ length (x ∷ rest)
+    go true _ = omega
+    go false fits = omega fits
+
+put-first : (x : ℕ) (pieces : List (List ℕ)) (front : List ℕ) (more : List (List ℕ)) → pieces ≡ front ∷ more
+    → put_first x pieces ≡ (x ∷ front) ∷ more
+put-first x _ _ _ is = ap (put_first x) is
+
+pub cut-none : (path : List ℕ) → drop (length (before 47 path)) path ≡ [] → split path ≡ [ before 47 path ]
+cut-none [] _ = refl
+cut-none (x ∷ rest) is = go (eqb x 47) (cut-none rest) is
+  where
+    go : (test : Bool) → (drop (length (before 47 rest)) rest ≡ [] → split rest ≡ [ before 47 rest ])
+        → drop (length (cond test [] (x ∷ before 47 rest))) (x ∷ rest) ≡ []
+        → cond test ([] ∷ split rest) (put_first x (split rest)) ≡ [ cond test [] (x ∷ before 47 rest) ]
+    go true _ is = absurd (grind only is)
+    go false known is = put-first x (split rest) (before 47 rest) [] (known is)
+
+pub cut-some : (path : List ℕ) (slash : ℕ) (after : List ℕ) → drop (length (before 47 path)) path ≡ slash ∷ after
+    → (split path ≡ before 47 path ∷ split after) × (length after < length path)
+cut-some [] _ _ is = absurd (grind only is)
+cut-some (x ∷ rest) slash after is = go (eqb x 47) (cut-some rest slash after) is
+  where
+    go : (test : Bool)
+        → (drop (length (before 47 rest)) rest ≡ slash ∷ after
+          → (split rest ≡ before 47 rest ∷ split after) × (length after < length rest))
+        → drop (length (cond test [] (x ∷ before 47 rest))) (x ∷ rest) ≡ slash ∷ after
+        → (cond test ([] ∷ split rest) (put_first x (split rest)) ≡ cond test [] (x ∷ before 47 rest) ∷ split after)
+          × (length after < length (x ∷ rest))
+    go true _ is = grind only is
+    go false known is =
+        (put-first x (split rest) (before 47 rest) (split after) (known is).0, omega (known is).1)
+
+-- ---- How many parts agree
+
+nothing-agrees : (pieces : List (List ℕ)) → agreeing pieces [] ≡ 0
+nothing-agrees [] = refl
+nothing-agrees (_ ∷ _) = refl
+
+pub agrees-next : (pieces known_names : List (List ℕ)) (depth : ℕ) (name : List ℕ) → depth ≤ length known_names
+    → agreeing pieces (take depth known_names ++ [ name ])
+      ≡ cond (leb depth (agreeing pieces known_names) && fits (get_elem? pieces depth) name) (suc depth)
+          (min depth (agreeing pieces known_names))
+agrees-next [] known_names depth name _ = grind
+agrees-next (part ∷ pieces) known_names zero name _ =
+    ap (λ n. cond (is_named part name) (suc n) 0) (nothing-agrees pieces) ∙ go (is_named part name)
+  where
+    go : (test : Bool)
+        → cond test 1 0
+          ≡ cond (leb 0 (agreeing (part ∷ pieces) known_names) && test) 1 (min 0 (agreeing (part ∷ pieces) known_names))
+    go true = grind
+    go false = grind
+agrees-next (_ ∷ _) [] (suc _) _ fits = absurd (omega fits)
+agrees-next (part ∷ pieces) (one ∷ known_names) (suc depth) name few =
+    go (is_named part one) (agrees-next pieces known_names depth name (omega few))
+  where
+    go : (test : Bool)
+        → agreeing pieces (take depth known_names ++ [ name ])
+          ≡ cond (leb depth (agreeing pieces known_names) && fits (get_elem? pieces depth) name) (suc depth)
+              (min depth (agreeing pieces known_names))
+        → cond test (suc (agreeing pieces (take depth known_names ++ [ name ]))) 0
+          ≡ cond (leb (suc depth) (cond test (suc (agreeing pieces known_names)) 0) && fits (get_elem? pieces depth)
+            name)
+              (suc (suc depth)) (min (suc depth) (cond test (suc (agreeing pieces known_names)) 0))
+    go true known = ap suc known ∙ grind_qf
+    go false _ = grind_qf
+
+pub reached-next : (pieces known_names : List (List ℕ)) (depth : ℕ) (name : List ℕ) → depth ≤ length known_names
+    → all_named pieces (take depth known_names ++ [ name ])
+      ≡ (leb depth (agreeing pieces known_names) && fits (get_elem? pieces depth) name) && eqb (suc depth)
+        (length pieces)
+reached-next [] [] zero _ _ = refl
+reached-next [] (_ ∷ _) zero _ _ = refl
+reached-next [] [] (suc _) _ fits = absurd (omega fits)
+reached-next [] (_ ∷ _) (suc _) _ _ = grind
+reached-next (part ∷ pieces) known_names zero name _ = go pieces (is_named part name)
+  where
+    go : (pieces : List (List ℕ)) (test : Bool)
+        → test && all_named pieces []
+          ≡ (leb 0 (agreeing (part ∷ pieces) known_names) && test) && eqb 1 (length (part ∷ pieces))
+    go [] true = grind
+    go [] false = grind
+    go (_ ∷ _) true = grind
+    go (_ ∷ _) false = grind
+reached-next (_ ∷ _) [] (suc _) _ fits = absurd (omega fits)
+reached-next (part ∷ pieces) (one ∷ known_names) (suc depth) name few =
+    go (is_named part one) (reached-next pieces known_names depth name (omega few))
+  where
+    go : (test : Bool)
+        → all_named pieces (take depth known_names ++ [ name ])
+          ≡ (leb depth (agreeing pieces known_names) && fits (get_elem? pieces depth) name) && eqb (suc depth)
+            (length pieces)
+        → test && all_named pieces (take depth known_names ++ [ name ])
+          ≡ (leb (suc depth) (cond test (suc (agreeing pieces known_names)) 0) && fits (get_elem? pieces depth) name)
+            && eqb (suc (suc depth)) (length (part ∷ pieces))
+    go true known = known ∙ grind_qf
+    go false _ = grind_qf
+
+pub names-taken : (nodes : List Node) (depth : ℕ) (node : Node)
+    → names (take depth nodes ++ [ node ]) ≡ take depth (names nodes) ++ [ node.name ]
+names-taken _ zero _ = refl
+names-taken [] (suc _) _ = refl
+names-taken (one ∷ nodes) (suc depth) node = ap (λ more. one.name ∷ more) (names-taken nodes depth node)
+
+pub names-length : (nodes : List Node) → length (names nodes) ≡ length nodes
+names-length [] = refl
+names-length (_ ∷ nodes) = ap suc (names-length nodes)
+
+-- ---- The tree of a node
+
+abbrev pub AllIn : Tree → List Place → Type 0
+AllIn _ [] = ⊤
+AllIn tree (place ∷ rest) = (place.node.tree ≡ tree) × AllIn tree rest
+
+walk-in : (n : ℕ) (tree : Tree) (within : List Node) (list : List ℕ) → AllIn tree (walk n tree within list)
+walk-in zero _ _ _ = tt
+walk-in (suc n) tree within list = go (token list) (walk-in n tree)
+  where
+    go : (found : Option (Token × List ℕ)) →
+      ((within : List Node) (list : List ℕ) → AllIn tree (walk n tree within list))
+        → AllIn tree (next-walk tree (walk n tree) within list found)
+    go None _ = tt
+    go (Some (nop, rest)) known = known within rest
+    go (Some (begin_node _, _)) known = (refl, known _ _)
+    go (Some (end_node, rest)) known = last (leb (length within) 1)
+      where
+        last : (test : Bool) → AllIn tree (cond test [] (walk n tree (without_last within) rest))
+        last true = tt
+        last false = known (without_last within) rest
+    go (Some (prop _ _, _)) _ = tt
+    go (Some (end, _)) _ = tt
+
+pub node-at-tree : (tree : Tree) (path : List ℕ) (node : Node) → node_at tree path ≡ Some node → node.tree ≡ tree
+node-at-tree tree path node is =
+    go (places tree) (walk-in (length tree.structure) tree [] tree.structure) is
+  where
+    go : (list : List Place) → AllIn tree list → first (nodes_of (those (is_reached (parts path)) list)) ≡ Some node
+        → node.tree ≡ tree
+    go [] _ is = absurd (grind only is)
+    go (place ∷ rest) all is = then (is_reached (parts path) place) (go rest all.1) is
+      where
+        same_node : Some place.node ≡ Some node → place.node ≡ node
+        same_node is = cc is
+        then : (test : Bool)
+            → (first (nodes_of (those (is_reached (parts path)) rest)) ≡ Some node → node.tree ≡ tree)
+            → first (nodes_of (cond test (place ∷ those (is_reached (parts path)) rest)
+                (those (is_reached (parts path)) rest))) ≡ Some node
+            → node.tree ≡ tree
+        then true _ is = sym (ap (λ it. it.tree) (same_node is)) ∙ all.0
+        then false known is = known is
+
+-- ---- The search
+
+-- The nodes that are left of a search
+abbrev pub Left : Tree → Route → (within : List Node) → List ℕ → List Node
+Left tree route within list =
+    nodes_of (those (is_reached route.parts) (walk (length list) tree within list))
+
+-- As long as something is left, the route agrees with the nodes that the search is in.
+abbrev pub Agrees : Route → List ℕ → List Node → Type 0
+Agrees route list within = 0 < length list → route.matched ≡ agreeing route.parts (names within)
+
+mod _ {tree : Tree} {list : List ℕ} {within after : List Node} (node : Node) (left : Bytes) (route : Route)
+    (step : IsStep tree list within (Some (node, left)) after) (if_agrees : Agrees route list within) where
+
+  some-left : (list : List ℕ) {place : Place} {rest : List Place}
+      → walk (length list) tree within list ≡ place ∷ rest → 0 < length list
+  some-left [] is = absurd (grind only is)
+  some-left (_ ∷ _) _ = omega
+
+  agrees : route.matched ≡ agreeing route.parts (names within)
+  agrees = if_agrees (some-left list step.3)
+
+  depth : ℕ
+  depth = step.0
+
+  names-after : names after ≡ take depth (names within) ++ [ node.name ]
+  unfolding depth
+  names-after = ap names step.2 ∙ names-taken within step.0 node
+
+  fits-in : depth ≤ length (names within)
+  unfolding depth
+  fits-in = omega (step.1, names-length within)
+
+  pub some-after : 1 ≤ length after
+  some-after = grind only (ap length step.2, lengths)
+
+  length-after : length after - 1 ≡ depth
+  unfolding depth
+  length-after =
+      let size : length (take step.0 within) ≡ step.0 = grind only (lengths, step.1) in
+      grind only (ap length step.2, lengths, size)
+
+  pub agrees-after : (at_depth : ℕ) (name : List ℕ) → at_depth ≡ length after - 1 → name ≡ node.name
+      → Agrees (visited route at_depth name) left.now after
+  agrees-after at_depth name is_depth is_name _ =
+      ap (λ n. (visited route n name).matched) (is_depth ∙ length-after)
+      ∙ ap (λ text. (visited route depth text).matched) is_name
+      ∙ ap (λ n. cond (leb depth n && fits (get_elem? route.parts depth) node.name) (suc depth) (min depth n)) agrees
+      ∙ sym (agrees-next route.parts (names within) depth node.name fits-in)
+      ∙ ap (agreeing route.parts) (sym names-after)
+
+  pub one-less : length (walk (length left.now) tree after left.now) < length (walk (length list) tree within list)
+  one-less = omega (ap length step.3)
+
+  pub found-or-not : (at_depth : ℕ) (name : List ℕ) → at_depth ≡ length after - 1 → name ≡ node.name
+      → Left tree route within list
+        ≡ cond (arrives route at_depth name) (node ∷ Left tree route after left.now) (Left tree route after left.now)
+  found-or-not at_depth name is_depth is_name =
+      ap (λ all. nodes_of (those (is_reached route.parts) all)) step.3
+      ∙ go (is_reached route.parts (record { within = take step.0 within; node = node }))
+      ∙ ap (λ test. cond test (node ∷ Left tree route after left.now) (Left tree route after left.now)) reached
+    where
+      go : (test : Bool)
+          → nodes_of (cond test
+              (record { within = take step.0 within; node = node }
+                ∷ those (is_reached route.parts) (walk (length left.now) tree after left.now))
+              (those (is_reached route.parts) (walk (length left.now) tree after left.now)))
+            ≡ cond test (node ∷ Left tree route after left.now) (Left tree route after left.now)
+      go true = refl
+      go false = refl
+      deep : length after - 1 ≡ step.0
+      deep =
+          let size : length (take step.0 within) ≡ step.0 = grind only (lengths, step.1) in
+          grind only (ap length step.2, lengths, size)
+      reached : is_reached route.parts (record { within = take step.0 within; node = node })
+          ≡ arrives route at_depth name
+      reached =
+          ap (all_named route.parts) (names-taken within step.0 node)
+          ∙ reached-next route.parts (names within) step.0 node.name (omega (step.1, names-length within))
+          ∙ ap (λ n. (leb step.0 n && fits (get_elem? route.parts step.0) node.name)
+              && eqb (suc step.0) (length route.parts)) (sym agrees)
+          ∙ sym (ap (λ n. arrives route n name) (is_depth ∙ deep) ∙ ap (arrives route step.0) is_name)
+
+pub few-those : {A : Type 0} (test : A → Bool) (list : List A) → length (those test list) ≤ length list
+few-those _ [] = omega
+few-those test (x ∷ rest) = go (test x) (few-those test rest)
+  where
+    go : (yes : Bool) → length (those test rest) ≤ length rest
+        → length (cond yes (x ∷ those test rest) (those test rest)) ≤ length (x ∷ rest)
+    go true known = omega known
+    go false known = omega known
+
+pub nothing-left : (tree : Tree) (list : List ℕ) (within : List Node) (route : Route) (after : List Node)
+    → IsStep tree list within None after → Left tree route within list ≡ []
+nothing-left _ _ _ route _ step = ap (λ all. nodes_of (those (is_reached route.parts) all)) step
+
+-- A list with no more items than there are bytes has fewer than addresses.
+pub below : (count size space : ℕ) → count ≤ size → 2 * size < space → space ≡ 2 ^ 64 → count < 2 ^ 63
+below count size space few fits is = omega
+
+-- ---- Cutting a path
+
+pub cut-at-slash : (path front rest after : List ℕ) → front ≡ before 47 path → rest ≡ drop (length front) path
+    → 1 ≤ length rest → drop 1 rest ≡ after
+    → (split path ≡ front ∷ split after) × (length after < length path)
+cut-at-slash _ _ [] _ _ _ some _ = absurd (omega some)
+cut-at-slash path front (slash ∷ more) after first is _ then =
+    let there : drop (length (before 47 path)) path ≡ slash ∷ more =
+      ap (λ text. drop (length text) path) (sym first) ∙ sym is in
+    let both : (split path ≡ before 47 path ∷ split more) × (length more < length path) =
+      cut-some path slash more there in
+    ( both.0 ∙ ap (λ text. text ∷ split more) (sym first) ∙ ap (λ text. front ∷ split text) then
+    , subst (λ text. length text < length path) then both.1
+    )
+
+pub cut-at-end : (path front rest : List ℕ) → front ≡ before 47 path → rest ≡ drop (length front) path
+    → length rest < 1 → split path ≡ [ front ]
+cut-at-end path front [] first is _ =
+    cut-none path (ap (λ text. drop (length text) path) (sym first) ∙ sym is) ∙ ap (λ text. [ text ]) (sym first)
+cut-at-end _ _ (_ ∷ _) _ _ none = absurd (omega none)
+
+pub few-left : (tree : Tree) (route : Route) (within : List Node) (list : List ℕ)
+    → length (Left tree route within list) ≤ length list
+few-left tree route within list =
+    let all : List Place = walk (length list) tree within list in
+    omega
+      ( few-places (length list) tree within list, few-those (is_reached route.parts) all
+      , map-length (λ it. it.node) (those (is_reached route.parts) all)
+      )

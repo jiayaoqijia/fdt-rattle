@@ -1,0 +1,268 @@
+// Copyright 2026 The fdt-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! A reader for flattened device trees, with the interface of the Rust crate `fdt`.
+//!
+//! `specs/` says which tree some bytes hold: the header, the nodes in their order, their properties, and what these
+//! mean. The contracts say that each function here gives exactly that, for any bytes.
+
+#![targets("x86_64-linux")]
+#![total]
+
+pub mod node;
+mod parsing;
+mod path;
+pub mod standard_nodes;
+mod walk;
+
+use std::marker::Model;
+
+use node::{FdtNode, MemoryReservations};
+use parsing::{Strings, same};
+use standard_nodes::{Aliases, Chosen, Cpus, Memory, Root};
+
+pub use path::NodesAt;
+pub use walk::{AllNodes, NodesWithDepth};
+
+/// What can be wrong with a header.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FdtError {
+    /// The first four bytes aren't those of a flattened device tree.
+    BadMagic,
+    /// The slice is shorter than a header, or than the total size that the header states.
+    BufferTooSmall,
+    /// The header says that a reader for version 17 can't read the tree.
+    BadVersion,
+    /// A block isn't between the header and the total size, or isn't aligned.
+    BadBlocks,
+}
+
+impl std::fmt::Display for FdtError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            FdtError::BadMagic => "bad FDT magic value",
+            FdtError::BufferTooSmall => "the given buffer was too small to contain a FDT header",
+            FdtError::BadVersion => "the FDT has a version that can't be read",
+            FdtError::BadBlocks => "a block of the FDT is out of bounds or not aligned",
+        })
+    }
+}
+
+/// A flattened device tree. A contract sees its total size and the bytes of its three blocks.
+#[derive(Clone, Copy)]
+pub struct Fdt<'a> {
+    total: usize,
+    reserved: &'a [u8],
+    structure: &'a [u8],
+    strings: &'a [u8],
+}
+
+impl<'a> Model for Fdt<'a> {
+    ghost Value = { specs.Tree };
+    ghost Fdt = {
+        λ total reserved structure strings.
+            record { total = total; reserved = reserved.now; structure = structure.now; strings = strings.now }
+    };
+}
+
+/// The number at `4 * index`.
+#[inline(always)]
+fn field(data: &[u8], index: usize) -> usize
+    requires { 4 * index + 4 ≤ length data.now }
+    ensures value { result ≡ specs.field index data.now }
+    ensures small { result < 2 ^ 32 }
+{
+    let (_, rest) = data.split_at(4 * index);
+    match parsing::cell(rest) {
+        Some((value, _)) => value as usize,
+        None => 0,
+    }
+}
+
+/// Whether a block is after the header, within the total size, and aligned.
+#[inline(always)]
+fn block_fits(offset: usize, size: usize, align: usize, total: usize) -> bool
+    requires { (offset < 2 ^ 32) × (size < 2 ^ 32) × (0 < align) }
+    ensures { result ≡ specs.block_fits offset size align total }
+{
+    40 <= offset && offset + size <= total && offset % align == 0
+}
+
+#[inline(always)]
+fn slice(data: &[u8], offset: usize, size: usize) -> &[u8]
+    requires { offset + size ≤ length data.now }
+    ensures { result.now ≡ specs.slice offset size data.now }
+{
+    data.split_at(offset).1.split_at(size).0
+}
+
+impl<'a> Fdt<'a> {
+    /// The tree in these bytes, which may go on after it. It looks at the header only. `is_well_formed` looks at all
+    /// the rest.
+    pub fn new(data: &'a [u8]) -> Result<Fdt<'a>, FdtError>
+        ensures { result ≡ specs.tree data.now }
+    {
+        if data.len() < 40 {
+            return Err(FdtError::BufferTooSmall);
+        }
+        if field(data, 0) != 0xd00dfeed {
+            return Err(FdtError::BadMagic);
+        }
+        let total = field(data, 1);
+        if data.len() < total {
+            return Err(FdtError::BufferTooSmall);
+        }
+        if !(17 <= field(data, 5) && field(data, 6) <= 17) {
+            return Err(FdtError::BadVersion);
+        }
+        let (structure, size_structure) = (field(data, 2), field(data, 9));
+        let (strings, size_strings) = (field(data, 3), field(data, 8));
+        let reserved = field(data, 4);
+        let fit = block_fits(reserved, 0, 8, total)
+            && block_fits(structure, size_structure, 4, total)
+            && block_fits(strings, size_strings, 1, total);
+        if !fit {
+            return Err(FdtError::BadBlocks);
+        }
+        Ok(Fdt {
+            total,
+            reserved: slice(data, reserved, total - reserved),
+            structure: slice(data, structure, size_structure),
+            strings: slice(data, strings, size_strings),
+        })
+    }
+
+    /// Whether the memory reservations and all nodes and properties are as the specification says, up to the end of
+    /// their blocks. Without this, the other functions go up to the first fault.
+    pub fn is_well_formed(&self) -> bool
+        ensures { result ≡ specs.is_whole self.now }
+    {
+        walk::ends_reserved(self.reserved) && walk::has_root(self.strings, self.structure)
+    }
+
+    /// The size of the whole tree in bytes, from its header.
+    pub fn total_size(&self) -> usize
+        ensures { result ≡ self.now.total }
+    {
+        self.total
+    }
+
+    /// The memory that must not be used for anything else.
+    pub fn memory_reservations(&self) -> MemoryReservations<'a>
+        ensures value { result ≡ specs.reservations self.now.reserved }
+        ensures few { length result < 2 ^ 63 }
+    {
+        MemoryReservations { rest: self.reserved }
+    }
+
+    /// The texts of the strings block.
+    pub fn strings(&self) -> Strings<'a>
+        ensures value { result ≡ specs.texts (length self.now.strings) self.now.strings }
+        ensures few { length result < 2 ^ 63 }
+    {
+        Strings { rest: self.strings }
+    }
+
+    /// All nodes, each before those in it. The root is called `/` here.
+    pub fn all_nodes(&self) -> AllNodes<'_, 'a>
+        ensures value { result ≡ specs.all_nodes self.now }
+        ensures few { length result < 2 ^ 63 }
+    {
+        AllNodes { tree: self, rest: self.structure, within: Vec::new() }
+    }
+
+    /// The same, each with the number of nodes that it is in.
+    pub fn all_nodes_with_depth(&self) -> NodesWithDepth<'_, 'a>
+        ensures value { result ≡ specs.all_with_depth self.now }
+        ensures few { length result < 2 ^ 63 }
+    {
+        NodesWithDepth { tree: self, rest: self.structure, within: Vec::new() }
+    }
+
+    /// All nodes with this path. A part of the path without an `@` fits any address.
+    pub fn find_all_nodes<'p>(&self, path: &'p str) -> NodesAt<'_, 'a, 'p>
+        ensures value { result ≡ specs.nodes_at self.now path.now }
+        ensures few { length result < 2 ^ 63 }
+    {
+        path::nodes_at(self, path.as_bytes())
+    }
+
+    /// The first node with this path, or else the one whose path the alias `path` has.
+    pub fn find_node(&self, path: &str) -> Option<FdtNode<'_, 'a>>
+        ensures { result ≡ specs.find_node self.now path.now }
+    {
+        self.find(path.as_bytes())
+    }
+
+    pub(crate) fn find(&self, path: &[u8]) -> Option<FdtNode<'_, 'a>>
+        ensures { result ≡ specs.find_node self.now path.now }
+    {
+        match path::node_at(self, path) {
+            Some(node) => Some(node),
+            None => self.aliases()?.find(path),
+        }
+    }
+
+    /// The first node that is compatible with one of these.
+    pub fn find_compatible(&self, with: &[&str]) -> Option<FdtNode<'_, 'a>>
+        ensures { result ≡ specs.find_compatible self.now (specs.all_here with.now) }
+    {
+        for node in self.all_nodes() {
+            if node::is_compatible(node, with) {
+                return Some(node);
+            }
+        }
+        None
+    }
+
+    /// The first node with this `phandle`.
+    pub fn find_phandle(&self, phandle: u32) -> Option<FdtNode<'_, 'a>>
+        ensures { result ≡ specs.find_phandle self.now phandle }
+    {
+        for node in self.all_nodes() {
+            if node::has_phandle(node, phandle) {
+                return Some(node);
+            }
+        }
+        None
+    }
+
+    /// The node `/`.
+    pub fn root(&self) -> Option<Root<'_, 'a>>
+        ensures { result ≡ specs.find_node self.now (specs.bytes "/") }
+    {
+        Some(Root { node: self.find_node("/")? })
+    }
+
+    /// The node `/aliases`.
+    pub fn aliases(&self) -> Option<Aliases<'_, 'a>>
+        ensures { result ≡ specs.aliases self.now }
+    {
+        Some(Aliases { node: path::node_at(self, b"/aliases")? })
+    }
+
+    /// The node `/chosen`.
+    pub fn chosen(&self) -> Option<Chosen<'_, 'a>>
+        ensures { result ≡ specs.node_at self.now (specs.bytes "/chosen") }
+    {
+        Some(Chosen { node: path::node_at(self, b"/chosen")? })
+    }
+
+    /// The node `/memory`.
+    pub fn memory(&self) -> Option<Memory<'_, 'a>>
+        ensures { result ≡ specs.find_node self.now (specs.bytes "/memory") }
+    {
+        Some(Memory { node: self.find_node("/memory")? })
+    }
+
+    /// The nodes in `/cpus` that are named `cpu`, with any address.
+    pub fn cpus(&self) -> Cpus<'_, 'a>
+        ensures value { result ≡ specs.cpus self.now }
+        ensures few { length result < 2 ^ 63 }
+    {
+        match self.find_node("/cpus") {
+            Some(parent) => Cpus { found: Some((parent, parent.children())) },
+            None => Cpus { found: None },
+        }
+    }
+}

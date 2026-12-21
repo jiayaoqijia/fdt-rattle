@@ -1,0 +1,70 @@
+// Copyright 2026 The fdt-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Reads a small device tree, and proves something about a function that does.
+
+#![targets("x86_64-linux")]
+
+use fdt::Fdt;
+use fdt::node::CellSizes;
+
+ghost { from Rattle.fdt.specs use reservations };
+
+/// Whether the tree reserves the memory at this address, which a loader has to leave alone.
+#[total]
+pub fn is_reserved(fdt: &Fdt<'_>, address: usize) -> bool
+    ensures { result ≡ specs.covered address (reservations fdt.now.reserved) }
+{
+    for it in fdt.memory_reservations() {
+        if it.address() <= address && address - it.address() < it.size() {
+            return true;
+        }
+    }
+    false
+}
+
+/// `/` with a model, and in it `/memory@80000000` and `/uart@10000000`, with the names of the properties at the end.
+const TREE: &[u8] = b"\
+    \xd0\x0d\xfe\xed\0\0\x014\0\0\0H\0\0\x01\x04\0\0\0(\
+    \0\0\0\x11\0\0\0\x10\0\0\0\0\0\0\00\0\0\0\xbc\
+    \0\0\0\0\x80\0\0\0\0\0\0\0\0\x02\0\0\
+    \0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\
+    \0\0\0\x01\0\0\0\0\
+    \0\0\0\x03\0\0\0\x0e\0\0\0\0example,board\0\0\0\
+    \0\0\0\x03\0\0\0\x04\0\0\0\x06\0\0\0\x01\
+    \0\0\0\x03\0\0\0\x04\0\0\0\x15\0\0\0\x01\
+    \0\0\0\x01memory@80000000\0\
+    \0\0\0\x03\0\0\0\x08\0\0\0!\x80\0\0\0\x08\0\0\0\
+    \0\0\0\x02\
+    \0\0\0\x01uart@10000000\0\0\0\
+    \0\0\0\x03\0\0\0\x09\0\0\0%ns16550a\0\0\0\0\
+    \0\0\0\x03\0\0\0\x08\0\0\0!\x10\0\0\0\0\0\x01\0\
+    \0\0\0\x02\
+    \0\0\0\x02\
+    \0\0\0\x09\
+    model\0#address-cells\0#size-cells\0reg\0compatible\0";
+
+#[unconfined]
+fn main() {
+    let fdt = Fdt::new(TREE).unwrap();
+    assert!(fdt.is_well_formed());
+    // One byte is missing.
+    assert!(Fdt::new(&TREE[..TREE.len() - 1]).is_err());
+
+    // What holds where a tree doesn't say it
+    assert!(CellSizes::default() == CellSizes { address_cells: 2, size_cells: 1 });
+
+    if let Some(model) = fdt.root().and_then(|root| root.model()) {
+        println!("{} has {} nodes", model, fdt.all_nodes().count());
+    }
+    let uart = fdt.find_compatible(&["ns16550a"]).unwrap();
+    for region in uart.reg().unwrap() {
+        println!("{} is at {:#x}", uart.name(), region.starting_address);
+    }
+    for region in fdt.memory().unwrap().regions() {
+        println!("{} MiB of memory from {:#x}", region.size.unwrap_or(0) >> 20, region.starting_address);
+    }
+    for address in [0x80010000, 0x80020000] {
+        println!("{:#x} is {}", address, if is_reserved(&fdt, address) { "reserved" } else { "free" });
+    }
+}

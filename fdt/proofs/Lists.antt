@@ -1,0 +1,379 @@
+-- Copyright 2026 The fdt-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- One step of the lists that are read from some bytes item by item
+
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Text.Str use is_utf8
+from Rattle.fdt.specs.Blocks use ends_reserved, entries, entry, is_last, text_at, texts
+from Rattle.fdt.specs.Laws.Fuel use one_step
+from Rattle.fdt.specs.Nodes use Node, Property, before
+from Rattle.fdt.specs.Values use
+    Region, all_aliases, cells, cpus_in, is_cpu, numbers, raw_regions, region, regions, text, text_list
+from Rattle.fdt.specs.Views use fits
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, not, refl, take, true, ℕ, ⊤, ◌&&◌, ◌*◌,
+    ◌+◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.List use lengths
+from std.Path use ap, ◌∙◌
+
+-- ---- In general
+
+abbrev pub then_rest : {A : Type 0} → (List ℕ → List A) → Option (A × List ℕ) → List A
+then_rest _ None = []
+then_rest f (Some it) = it.0 ∷ f it.1
+
+abbrev pub Shortens : {A : Type 0} → (List ℕ → Option (A × List ℕ)) → Type 0
+Shortens {A} next = (list : List ℕ) (it : A) (rest : List ℕ) → next list ≡ Some (it, rest) → length rest < length list
+
+pub list_step : {A : Type 0} (run : ℕ → List ℕ → List A) (next : List ℕ → Option (A × List ℕ))
+    → ((n : ℕ) (list : List ℕ) → run (suc n) list ≡ then_rest (run n) (next list)) → run 0 [] ≡ [] → Shortens next
+    → (list : List ℕ) → run (length list) list ≡ then_rest (λ rest. run (length rest) rest) (next list)
+list_step {A} run next unrolls at_end short list =
+    one_step (λ n (_ : ⊤). run n) (λ f s list. then_rest (f s) (next list)) (λ n _. unrolls n)
+      (λ f s. at_end ∙ none (next []) refl (f s)) local tt list
+  where
+    none : (found : Option (A × List ℕ)) → next [] ≡ found → (f : List ℕ → List A) → [] ≡ then_rest f found
+    none None _ _ = refl
+    none (Some (it, rest)) is _ = absurd (omega (short [] it rest is))
+    local : (f g : ⊤ → List ℕ → List A) (s : ⊤) (list : List ℕ)
+        → ((t : ⊤) (rest : List ℕ) → length rest < length list → f t rest ≡ g t rest)
+        → then_rest (f s) (next list) ≡ then_rest (g s) (next list)
+    local f g s list agree = go (next list) refl
+      where
+        go : (found : Option (A × List ℕ)) → next list ≡ found → then_rest (f s) found ≡ then_rest (g s) found
+        go None _ = refl
+        go (Some (it, rest)) is = ap (λ more. it ∷ more) (agree s rest (short list it rest is))
+
+-- ---- The strings block
+
+abbrev pub next-text : List ℕ → Option (List ℕ × List ℕ)
+next-text list = elim (text_at list) [ None ↦ None | Some front ↦ Some (front, drop (length front + 1) list) ]
+
+text-some-list : (list front : List ℕ) → text_at list ≡ Some front → 0 < length list
+unfolding text_at
+text-some-list [] _ is = absurd (grind only is)
+text-some-list (_ ∷ _) _ _ = omega
+
+pub texts-step : (list : List ℕ)
+    → texts (length list) list ≡ then_rest (λ rest. texts (length rest) rest) (next-text list)
+texts-step = list_step texts next-text unrolls refl short
+  where
+    unrolls : (n : ℕ) (list : List ℕ) → texts (suc n) list ≡ then_rest (texts n) (next-text list)
+    unrolls n list = go (text_at list)
+      where
+        go : (found : Option (List ℕ))
+            → elim found [ None ↦ [] | Some front ↦ front ∷ texts n (drop (length front + 1) list) ]
+              ≡ then_rest (texts n)
+                  (elim found [ None ↦ None | Some front ↦ Some (front, drop (length front + 1) list) ])
+        go None = refl
+        go (Some _) = refl
+    short : Shortens next-text
+    short list it rest = go (text_at list) refl
+      where
+        go : (found : Option (List ℕ)) → text_at list ≡ found
+            → ◌≡◌ {A = Option (List ℕ × List ℕ)}
+                (elim found [ None ↦ None | Some front ↦ Some (front, drop (length front + 1) list) ]) (Some (it, rest))
+            → length rest < length list
+        go None _ is = absurd (grind only is)
+        go (Some front) found is = grind only (is, lengths, text-some-list list front found)
+
+-- ---- Memory reservations
+
+pub entry-shorter : (list : List ℕ) (it : ℕ × ℕ) (rest : List ℕ) → entry list ≡ Some (it, rest)
+    → length rest < length list
+entry-shorter list it rest is = grind (lengths)
+
+abbrev pub next-entry : List ℕ → Option ((ℕ × ℕ) × List ℕ)
+next-entry list = elim (entry list) [ None ↦ None | Some it ↦ cond (is_last it.0) None (Some it) ]
+
+pub entries-step : (list : List ℕ)
+    → entries (length list) list ≡ then_rest (λ rest. entries (length rest) rest) (next-entry list)
+entries-step = list_step entries next-entry unrolls refl short
+  where
+    unrolls : (n : ℕ) (list : List ℕ) → entries (suc n) list ≡ then_rest (entries n) (next-entry list)
+    unrolls n list = go (entry list)
+      where
+        then : (last : Bool) (it : (ℕ × ℕ) × List ℕ)
+            → cond last [] (it.0 ∷ entries n it.1) ≡ then_rest (entries n) (cond last None (Some it))
+        then true _ = refl
+        then false _ = refl
+        go : (found : Option ((ℕ × ℕ) × List ℕ))
+            → elim found [ None ↦ [] | Some it ↦ cond (is_last it.0) [] (it.0 ∷ entries n it.1) ]
+              ≡ then_rest (entries n)
+                  (elim found [ None ↦ None | Some it ↦ cond (is_last it.0) None (Some it) ])
+        go None = refl
+        go (Some it) = then (is_last it.0) it
+    short : Shortens next-entry
+    short list it rest = go (entry list) refl
+      where
+        then : (last : Bool) (found : (ℕ × ℕ) × List ℕ) → cond last None (Some found) ≡ Some (it, rest)
+            → Some found ≡ Some (it, rest)
+        then true _ is = absurd (grind only is)
+        then false _ is = is
+        go : (found : Option ((ℕ × ℕ) × List ℕ)) → entry list ≡ found
+            → elim found [ None ↦ None | Some it ↦ cond (is_last it.0) None (Some it) ] ≡ Some (it, rest)
+            → length rest < length list
+        go None _ is = absurd (grind only is)
+        go (Some one) found is = entry-shorter list it rest (found ∙ then (is_last one.0) one is)
+
+abbrev pub next-ends : (⊤ → List ℕ → Bool) → Option ((ℕ × ℕ) × List ℕ) → Bool
+next-ends f found = elim found [ None ↦ false | Some it ↦ cond (is_last it.0) true (f tt it.1) ]
+
+pub ends-step : (list : List ℕ)
+    → ends_reserved (length list) list ≡ next-ends (λ _ rest. ends_reserved (length rest) rest) (entry list)
+ends-step = one_step (λ n _. ends_reserved n) (λ f _ list. next-ends f (entry list)) (λ _ _ _. refl) (λ _ _. refl)
+    local tt
+  where
+    local : (f g : ⊤ → List ℕ → Bool) (s : ⊤) (list : List ℕ)
+        → ((t : ⊤) (rest : List ℕ) → length rest < length list → f t rest ≡ g t rest)
+        → next-ends f (entry list) ≡ next-ends g (entry list)
+    local f g s list agree = go (entry list) refl
+      where
+        go : (found : Option ((ℕ × ℕ) × List ℕ)) → entry list ≡ found → next-ends f found ≡ next-ends g found
+        go None _ = refl
+        go (Some (it, rest)) is = ap (cond (is_last it) true) (agree tt rest (entry-shorter list it rest is))
+
+-- ---- Numbers and regions
+
+pub cells-shorter : (count : ℕ) (list : List ℕ) (it : ℕ) (rest : List ℕ) → cells count list ≡ Some (it, rest)
+    → length rest < length list
+cells-shorter count list it rest is = grind (lengths)
+
+pub numbers-step : (count : ℕ) (list : List ℕ)
+    → numbers (length list) count list ≡ then_rest (λ rest. numbers (length rest) count rest) (cells count list)
+numbers-step count = list_step (λ n. numbers n count) (cells count) unrolls refl (cells-shorter count)
+  where
+    unrolls : (n : ℕ) (list : List ℕ) → numbers (suc n) count list ≡ then_rest (numbers n count) (cells count list)
+    unrolls n list = go (cells count list)
+      where
+        go : (found : Option (ℕ × List ℕ))
+            → elim found [ None ↦ [] | Some it ↦ it.0 ∷ numbers n count it.1 ] ≡ then_rest (numbers n count) found
+        go None = refl
+        go (Some _) = refl
+
+pub region-shorter : (address size : ℕ) → Shortens (region address size)
+region-shorter address size list it rest = go (cells address list) refl
+  where
+    sized : (start : ℕ × List ℕ) → length start.1 < length list → (found : Option (ℕ × List ℕ))
+        → cells size start.1 ≡ found
+        → ◌≡◌ {A = Option (Region × List ℕ)}
+            (elim found [ None ↦ None | Some more ↦ Some ((start.0, Some more.0), more.1) ]) (Some (it, rest))
+        → length rest < length list
+    sized _ _ None _ is = absurd (grind only is)
+    sized start less (Some more) found is =
+        grind only (is, less, cells-shorter size start.1 more.0 more.1 found)
+    then : (none : Bool) (start : ℕ × List ℕ) → length start.1 < length list
+        → cond {A = Option (Region × List ℕ)} none (Some ((start.0, None), start.1))
+            (elim (cells size start.1) [
+              None ↦ None
+            | Some more ↦ Some ((start.0, Some more.0), more.1)
+            ]) ≡ Some (it, rest)
+        → length rest < length list
+    then true _ less is = grind only (is, less)
+    then false start less is = sized start less (cells size start.1) refl is
+    go : (found : Option (ℕ × List ℕ)) → cells address list ≡ found
+        → ◌≡◌ {A = Option (Region × List ℕ)}
+            (elim found [
+              None ↦ None
+            | Some start ↦
+                cond (eqb size 0) (Some ((start.0, None), start.1))
+                  (elim (cells size start.1) [
+                    None ↦ None
+                  | Some more ↦ Some ((start.0, Some more.0), more.1)
+                  ])
+            ]) (Some (it, rest))
+        → length rest < length list
+    go None _ is = absurd (grind only is)
+    go (Some start) found is =
+        then (eqb size 0) start (cells-shorter address list start.0 start.1 found) is
+
+pub regions-step : (address size : ℕ) (list : List ℕ)
+    → regions (length list) address size list
+      ≡ then_rest (λ rest. regions (length rest) address size rest) (region address size list)
+regions-step address size =
+    list_step (λ n. regions n address size) (region address size) unrolls refl (region-shorter address size)
+  where
+    unrolls : (n : ℕ) (list : List ℕ)
+        → regions (suc n) address size list ≡ then_rest (regions n address size) (region address size list)
+    unrolls n list = go (region address size list)
+      where
+        go : (found : Option (Region × List ℕ))
+            → elim found [ None ↦ [] | Some it ↦ it.0 ∷ regions n address size it.1 ]
+              ≡ then_rest (regions n address size) found
+        go None = refl
+        go (Some _) = refl
+
+abbrev pub next-raw : (address size : ℕ) → List ℕ → Option ((List ℕ × List ℕ) × List ℕ)
+next-raw address size list =
+    cond (not (eqb (address + size) 0) && leb (4 * address + 4 * size) (length list))
+      (Some
+        ((take (4 * address) list, take (4 * size) (drop (4 * address) list)),
+          drop (4 * size) (drop (4 * address) list)))
+      None
+
+pub raw-step : (address size : ℕ) (list : List ℕ)
+    → raw_regions (length list) address size list
+      ≡ then_rest (λ rest. raw_regions (length rest) address size rest) (next-raw address size list)
+raw-step address size = list_step (λ n. raw_regions n address size) (next-raw address size) unrolls refl short
+  where
+    unrolls : (n : ℕ) (list : List ℕ)
+        → raw_regions (suc n) address size list ≡ then_rest (raw_regions n address size) (next-raw address size list)
+    unrolls n list = go (not (eqb (address + size) 0) && leb (4 * address + 4 * size) (length list)) _ _
+      where
+        go : (test : Bool) (it : List ℕ × List ℕ) (rest : List ℕ)
+            → cond test (it ∷ raw_regions n address size rest) []
+              ≡ then_rest (raw_regions n address size) (cond test (Some (it, rest)) None)
+        go true _ _ = refl
+        go false _ _ = refl
+    short : Shortens (next-raw address size)
+    short list it rest is = grind (lengths)
+
+-- ---- Texts with a zero after each
+
+abbrev pub next-listed : List ℕ → Option (List ℕ × List ℕ)
+next-listed [] = None
+next-listed (byte ∷ rest) =
+    let next = before 0 (byte ∷ rest) in
+    cond (is_utf8 next) (Some (next, drop (length next + 1) (byte ∷ rest))) None
+
+pub listed-step : (list : List ℕ)
+    → text_list (length list) list ≡ then_rest (λ rest. text_list (length rest) rest) (next-listed list)
+listed-step = list_step text_list next-listed unrolls refl short
+  where
+    go : (n : ℕ) (test : Bool) (it rest : List ℕ)
+        → cond test (it ∷ text_list n rest) [] ≡ then_rest (text_list n) (cond test (Some (it, rest)) None)
+    go _ true _ _ = refl
+    go _ false _ _ = refl
+    unrolls : (n : ℕ) (list : List ℕ) → text_list (suc n) list ≡ then_rest (text_list n) (next-listed list)
+    unrolls _ [] = refl
+    unrolls n (byte ∷ rest) = go n (is_utf8 (before 0 (byte ∷ rest))) _ _
+    then : (test : Bool) (list front it rest : List ℕ) → 0 < length list
+        → cond {A = Option (List ℕ × List ℕ)} test (Some (front, drop (length front + 1) list)) None ≡ Some (it, rest)
+        → length rest < length list
+    then true list front it rest some is = grind only (is, some, lengths)
+    then false _ _ _ _ _ is = absurd (grind only is)
+    short : Shortens next-listed
+    short [] _ _ is = absurd (grind only is)
+    short (byte ∷ more) it rest is =
+        then (is_utf8 (before 0 (byte ∷ more))) (byte ∷ more) (before 0 (byte ∷ more)) it rest omega is
+
+-- ---- There are fewer items than bytes.
+
+pub few-items : {A : Type 0} (run : ℕ → List ℕ → List A) (next : ℕ → List ℕ → Option (A × List ℕ))
+    → ((n : ℕ) (list : List ℕ) → run (suc n) list ≡ then_rest (run n) (next n list))
+    → ((list : List ℕ) → run 0 list ≡ []) → (n : ℕ) (list : List ℕ) → length (run n list) ≤ n
+few-items run _ _ at_end zero list = omega (ap length (at_end list))
+few-items {A} run next unrolls at_end (suc n) list =
+    omega (ap length (unrolls n list), go (next n list) (few-items run next unrolls at_end n))
+  where
+    go : (found : Option (A × List ℕ)) → ((list : List ℕ) → length (run n list) ≤ n)
+        → length (then_rest (run n) found) ≤ suc n
+    go None _ = omega
+    go (Some it) known = omega (known it.1)
+
+pub few-listed : (n : ℕ) (list : List ℕ) → length (text_list n list) ≤ n
+few-listed zero _ = omega
+few-listed (suc n) [] = omega
+few-listed (suc n) (byte ∷ rest) = go (is_utf8 (before 0 (byte ∷ rest))) (few-listed n _)
+  where
+    go : (test : Bool) {more : List (List ℕ)} {front : List ℕ} → length more ≤ n
+        → length (cond test (front ∷ more) []) ≤ suc n
+    go true fits = omega fits
+    go false _ = omega
+
+-- ---- The next text of a list
+
+pub listed-good : (list : List ℕ) → 0 < length list → is_utf8 (before 0 list) ≡ true
+    → text_list (length list) list
+      ≡ before 0 list
+        ∷ text_list (length (drop (length (before 0 list) + 1) list)) (drop (length (before 0 list) + 1) list)
+listed-good [] some _ = absurd (omega some)
+listed-good (byte ∷ rest) _ good =
+    let list : List ℕ = byte ∷ rest in
+    let front : List ℕ = before 0 list in
+    listed-step list
+    ∙ ap (λ test. then_rest (λ more. text_list (length more) more)
+        (cond {A = Option (List ℕ × List ℕ)} test (Some (front, drop (length front + 1) list)) None)) good
+
+pub listed-bad : (list : List ℕ) → 0 < length list → is_utf8 (before 0 list) ≡ false
+    → text_list (length list) list ≡ []
+listed-bad [] some _ = absurd (omega some)
+listed-bad (byte ∷ rest) _ bad =
+    let list : List ℕ = byte ∷ rest in
+    let front : List ℕ = before 0 list in
+    listed-step list
+    ∙ ap (λ test. then_rest (λ more. text_list (length more) more)
+        (cond {A = Option (List ℕ × List ℕ)} test (Some (front, drop (length front + 1) list)) None)) bad
+
+-- ---- No list has more items than there are bytes.
+
+pub few-entries : (n : ℕ) (list : List ℕ) → length (entries n list) ≤ n
+few-entries zero _ = omega
+few-entries (suc n) list = go (entry list) (few-entries n)
+  where
+    go : (found : Option ((ℕ × ℕ) × List ℕ)) → ((more : List ℕ) → length (entries n more) ≤ n)
+        → length (elim found [ None ↦ [] | Some it ↦ cond (is_last it.0) [] (it.0 ∷ entries n it.1) ]) ≤ suc n
+    go None _ = omega
+    go (Some it) known = then (is_last it.0)
+      where
+        then : (last : Bool) → length (cond last [] (it.0 ∷ entries n it.1)) ≤ suc n
+        then true = omega
+        then false = omega (known it.1)
+
+pub few-texts : (n : ℕ) (list : List ℕ) → length (texts n list) ≤ n
+few-texts zero _ = omega
+few-texts (suc n) list = go (text_at list) (few-texts n)
+  where
+    go : (found : Option (List ℕ)) → ((more : List ℕ) → length (texts n more) ≤ n)
+        → length (elim found [ None ↦ [] | Some text ↦ text ∷ texts n (drop (length text + 1) list) ]) ≤ suc n
+    go None _ = omega
+    go (Some text) known = omega (known (drop (length text + 1) list))
+
+pub few-numbers : (n count : ℕ) (list : List ℕ) → length (numbers n count list) ≤ n
+few-numbers zero _ _ = omega
+few-numbers (suc n) count list = go (cells count list) (few-numbers n count)
+  where
+    go : (found : Option (ℕ × List ℕ)) → ((more : List ℕ) → length (numbers n count more) ≤ n)
+        → length (elim found [ None ↦ [] | Some it ↦ it.0 ∷ numbers n count it.1 ]) ≤ suc n
+    go None _ = omega
+    go (Some it) known = omega (known it.1)
+
+pub few-regions : (n address size : ℕ) (list : List ℕ) → length (regions n address size list) ≤ n
+few-regions zero _ _ _ = omega
+few-regions (suc n) address size list = go (region address size list) (few-regions n address size)
+  where
+    go : (found : Option (Region × List ℕ)) → ((more : List ℕ) → length (regions n address size more) ≤ n)
+        → length (elim found [ None ↦ [] | Some it ↦ it.0 ∷ regions n address size it.1 ]) ≤ suc n
+    go None _ = omega
+    go (Some it) known = omega (known it.1)
+
+pub few-raw : (n address size : ℕ) (list : List ℕ) → length (raw_regions n address size list) ≤ n
+few-raw zero _ _ _ = omega
+few-raw (suc n) address size list =
+    go (not (eqb (address + size) 0) && leb (4 * address + 4 * size) (length list)) (few-raw n address size _)
+  where
+    go : (test : Bool) {it : List ℕ × List ℕ} {more : List (List ℕ × List ℕ)} → length more ≤ n
+        → length (cond test (it ∷ more) []) ≤ suc n
+    go true fits = omega fits
+    go false _ = omega
+
+pub few-aliases : (list : List Property) → length (all_aliases list) ≤ length list
+few-aliases [] = omega
+few-aliases (it ∷ rest) = go (text it.value) (few-aliases rest)
+  where
+    go : (found : Option (List ℕ)) → length (all_aliases rest) ≤ length rest
+        → length (elim found [ None ↦ all_aliases rest | Some path ↦ (it.name, path) ∷ all_aliases rest ])
+          ≤ suc (length rest)
+    go None known = omega known
+    go (Some _) known = omega known
+
+pub few-cpus : (parent : Node) (list : List Node) → length (cpus_in parent list) ≤ length list
+few-cpus _ [] = omega
+few-cpus parent (node ∷ rest) = go (is_cpu node) (few-cpus parent rest)
+  where
+    go : (test : Bool) → length (cpus_in parent rest) ≤ length rest
+        → length (cond test (record { parent = parent; node = node } ∷ cpus_in parent rest) (cpus_in parent rest))
+          ≤ suc (length rest)
+    go true known = omega known
+    go false known = omega known

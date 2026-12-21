@@ -1,0 +1,605 @@
+-- Copyright 2026 The fdt-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- One step of everything that goes through the structure block: what it gives for some bytes follows from the next
+-- token
+-- and from what it gives for the bytes after it.
+
+from Prim.Native.Nat use suc, zero
+from Rattle.fdt.specs.Blocks use Token, Tree, begin_node, end, end_node, nop, prop, string_at, token
+from Rattle.fdt.specs.Laws.Fuel use enough, one_step
+from Rattle.fdt.specs.Nodes use
+    Node, Place, Property, children_in, closes, contents, has_root, is_end, nodes_of, parent_of, past_node,
+    past_properties, properties_in, shown, sound_properties, walk, with_depth, without_last
+from Rattle.fdt.specs.Views use Bytes, IsStep, and_rest, fits
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, refl, take, true, ℕ, ⊤, ◌++◌, ◌-◌, ◌<◌, ◌∷◌,
+    ◌≡◌, ◌≤◌
+from native.List use lengths
+from std.List use map
+from std.Path use ap, sym, ◌∙◌
+
+abbrev pub Next : Type 0
+Next = Option (Token × List ℕ)
+
+-- ---- A token takes some bytes
+
+abbrev pub Shorter : List ℕ → Next → Type 0
+Shorter bytes next = (it : Token) (rest : List ℕ) → next ≡ Some (it, rest) → length rest < length bytes
+
+pub token-shorter : (bytes : List ℕ) → Shorter bytes (token bytes)
+unfolding token
+token-shorter bytes it rest is = grind (lengths)
+
+pub token-nil : token [] ≡ None
+unfolding token
+token-nil = refl
+
+mod _ {S R : Type 0} (run : ℕ → S → List ℕ → R) (next : (S → List ℕ → R) → S → List ℕ → Next → R)
+    (unrolls : (n : ℕ) (s : S) (list : List ℕ) → run (suc n) s list ≡ next (run n) s list (token list))
+    (at_end : (f : S → List ℕ → R) (s : S) → run 0 s [] ≡ next f s [] None)
+    (is_local : (f g : S → List ℕ → R) (s : S) (list : List ℕ)
+      → ((t : S) (rest : List ℕ) → length rest < length list → f t rest ≡ g t rest)
+      → (found : Next) → Shorter list found → next f s list found ≡ next g s list found) where
+
+  body : (S → List ℕ → R) → S → List ℕ → R
+  body f s list = next f s list (token list)
+
+  ends : (f : S → List ℕ → R) (s : S) → run 0 s [] ≡ next f s [] (token [])
+  ends f s = at_end f s ∙ ap (next f s []) (sym token-nil)
+
+  local_too : (f g : S → List ℕ → R) (s : S) (list : List ℕ)
+      → ((t : S) (rest : List ℕ) → length rest < length list → f t rest ≡ g t rest)
+      → next f s list (token list) ≡ next g s list (token list)
+  local_too f g s list agree = is_local f g s list agree (token list) (token-shorter list)
+
+  pub token_step : (s : S) (list : List ℕ)
+      → run (length list) s list ≡ next (λ t rest. run (length rest) t rest) s list (token list)
+  token_step = one_step run (λ f s list. next f s list (token list)) unrolls ends local_too
+
+  pub any_fuel : (a b : ℕ) (s : S) (list : List ℕ) → length list ≤ a → length list ≤ b
+      → run a s list ≡ run b s list
+  any_fuel = enough run (λ f s list. next f s list (token list)) unrolls ends local_too
+
+-- ---- Properties
+
+abbrev pub next-properties : (List ℕ → List ℕ → List Property) → (strings list : List ℕ) → Next → List Property
+next-properties f strings _ next =
+    elim next [
+      None ↦ []
+    | Some it ↦
+        elim it.0 [
+          nop ↦ f strings it.1
+        | prop value offset ↦
+            elim (string_at strings offset) [
+              None ↦ []
+            | Some name ↦ record { name = name; value = value } ∷ f strings it.1
+            ]
+        | begin_node _ ↦ []
+        | end_node ↦ []
+        | end ↦ []
+        ]
+    ]
+
+pub properties-step : (strings list : List ℕ)
+    → properties_in (length list) strings list
+      ≡ next-properties (λ s rest. properties_in (length rest) s rest) strings list (token list)
+properties-step = token_step properties_in next-properties (λ _ _ _. refl) (λ _ _. refl) go
+  where
+    go : (f g : List ℕ → List ℕ → List Property) (s list : List ℕ)
+        → ((t rest : List ℕ) → length rest < length list → f t rest ≡ g t rest)
+        → (found : Next) → Shorter list found → next-properties f s list found ≡ next-properties g s list found
+    go _ _ _ _ _ None _ = refl
+    go _ _ s _ agree (Some (nop, rest)) short = agree s rest (short nop rest refl)
+    go _ _ s _ agree (Some (prop value offset, rest)) short =
+        ap (λ more. elim (string_at s offset) [ None ↦ [] | Some name ↦ record { name = name; value = value } ∷ more ])
+          (agree s rest (short (prop value offset) rest refl))
+    go _ _ _ _ _ (Some (begin_node _, _)) _ = refl
+    go _ _ _ _ _ (Some (end_node, _)) _ = refl
+    go _ _ _ _ _ (Some (end, _)) _ = refl
+
+abbrev pub next-contents : (⊤ → List ℕ → List ℕ) → ⊤ → List ℕ → Next → List ℕ
+next-contents f s list next =
+    elim next [
+      None ↦ list
+    | Some it ↦
+        elim it.0 [
+          nop ↦ f s it.1
+        | prop _ _ ↦ f s it.1
+        | begin_node _ ↦ list
+        | end_node ↦ list
+        | end ↦ list
+        ]
+    ]
+
+pub contents-step : (list : List ℕ) → contents list ≡ next-contents (λ _. contents) tt list (token list)
+contents-step = token_step (λ n _. past_properties n) next-contents (λ _ _ _. refl) (λ _ _. refl) go tt
+  where
+    go : (f g : ⊤ → List ℕ → List ℕ) (s : ⊤) (list : List ℕ)
+        → ((t : ⊤) (rest : List ℕ) → length rest < length list → f t rest ≡ g t rest)
+        → (found : Next) → Shorter list found → next-contents f s list found ≡ next-contents g s list found
+    go _ _ _ _ _ None _ = refl
+    go _ _ s _ agree (Some (nop, rest)) short = agree s rest (short nop rest refl)
+    go _ _ s _ agree (Some (prop value offset, rest)) short = agree s rest (short (prop value offset) rest refl)
+    go _ _ _ _ _ (Some (begin_node _, _)) _ = refl
+    go _ _ _ _ _ (Some (end_node, _)) _ = refl
+    go _ _ _ _ _ (Some (end, _)) _ = refl
+
+past-shorter : (n : ℕ) (list : List ℕ) → length (past_properties n list) ≤ length list
+past-shorter zero _ = omega
+past-shorter (suc n) list = go (token list) (token-shorter list) (past-shorter n)
+  where
+    go : (found : Next) → Shorter list found
+        → ((rest : List ℕ) → length (past_properties n rest) ≤ length rest)
+        → length (next-contents (λ _. past_properties n) tt list found) ≤ length list
+    go None _ _ = omega
+    go (Some (nop, rest)) short known = omega (short nop rest refl, known rest)
+    go (Some (prop value offset, rest)) short known = omega (short (prop value offset) rest refl, known rest)
+    go (Some (begin_node _, _)) _ _ = omega
+    go (Some (end_node, _)) _ _ = omega
+    go (Some (end, _)) _ _ = omega
+
+pub contents-shorter : (list : List ℕ) → length (contents list) ≤ length list
+contents-shorter list = past-shorter (length list) list
+
+abbrev pub next-sound : (List ℕ → List ℕ → Option (List ℕ)) → (strings list : List ℕ) → Next → Option (List ℕ)
+next-sound f strings list next =
+    elim next [
+      None ↦ None
+    | Some it ↦
+        elim it.0 [
+          nop ↦ f strings it.1
+        | prop _ offset ↦ elim (string_at strings offset) [ None ↦ None | Some _ ↦ f strings it.1 ]
+        | begin_node _ ↦ Some list
+        | end_node ↦ Some list
+        | end ↦ Some list
+        ]
+    ]
+
+pub sound-step : (strings list : List ℕ)
+    → sound_properties (length list) strings list
+      ≡ next-sound (λ s rest. sound_properties (length rest) s rest) strings list (token list)
+sound-step = token_step sound_properties next-sound (λ _ _ _. refl) (λ _ _. refl) go
+  where
+    go : (f g : List ℕ → List ℕ → Option (List ℕ)) (s list : List ℕ)
+        → ((t rest : List ℕ) → length rest < length list → f t rest ≡ g t rest)
+        → (found : Next) → Shorter list found → next-sound f s list found ≡ next-sound g s list found
+    go _ _ _ _ _ None _ = refl
+    go _ _ s _ agree (Some (nop, rest)) short = agree s rest (short nop rest refl)
+    go _ _ s _ agree (Some (prop value offset, rest)) short =
+        ap (λ more. elim (string_at s offset) [ None ↦ None | Some _ ↦ more ])
+          (agree s rest (short (prop value offset) rest refl))
+    go _ _ _ _ _ (Some (begin_node _, _)) _ = refl
+    go _ _ _ _ _ (Some (end_node, _)) _ = refl
+    go _ _ _ _ _ (Some (end, _)) _ = refl
+
+pub sound-shorter : (n : ℕ) (strings list after : List ℕ) → sound_properties n strings list ≡ Some after
+    → length after ≤ length list
+sound-shorter zero _ _ _ is = absurd (grind only is)
+sound-shorter (suc n) strings list after is =
+    go (token list) (token-shorter list) (sound-shorter n strings) is
+  where
+    Known : Type 0
+    Known = (list after : List ℕ) → sound_properties n strings list ≡ Some after → length after ≤ length list
+    named : (found : Option (List ℕ)) (rest : List ℕ) → length rest < length list → Known
+        → elim found [ None ↦ None | Some _ ↦ sound_properties n strings rest ] ≡ Some after
+        → length after ≤ length list
+    named None _ _ _ is = absurd (grind only is)
+    named (Some _) rest less known is = omega (less, known rest after is)
+    itself : Some list ≡ Some after → length after ≤ length list
+    itself is = grind only is
+    go : (found : Next) → Shorter list found → Known → next-sound (sound_properties n) strings list found ≡ Some after
+        → length after ≤ length list
+    go None _ _ is = absurd (grind only is)
+    go (Some (nop, rest)) short known is = omega (short nop rest refl, known rest after is)
+    go (Some (prop value offset, rest)) short known is =
+        named (string_at strings offset) rest (short (prop value offset) rest refl) known is
+    go (Some (begin_node _, _)) _ _ is = itself is
+    go (Some (end_node, _)) _ _ is = itself is
+    go (Some (end, _)) _ _ is = itself is
+
+-- ---- Nodes
+
+abbrev pub next-walk : Tree → (List Node → List ℕ → List Place) → (within : List Node) → List ℕ → Next → List Place
+next-walk tree f within _ next =
+    elim next [
+      None ↦ []
+    | Some it ↦
+        elim it.0 [
+          nop ↦ f within it.1
+        | begin_node name ↦
+            let node : Node = record { tree = tree; name = name; body = it.1; parent = parent_of within } in
+            record { within = within; node = node } ∷ f (within ++ [ node ]) (contents it.1)
+        | end_node ↦ cond (leb (length within) 1) [] (f (without_last within) it.1)
+        | prop _ _ ↦ []
+        | end ↦ []
+        ]
+    ]
+
+pub nodes-step : (tree : Tree) (within : List Node) (list : List ℕ)
+    → walk (length list) tree within list
+      ≡ next-walk tree (λ s rest. walk (length rest) tree s rest) within list (token list)
+nodes-step tree = token_step (λ n. walk n tree) (next-walk tree) (λ _ _ _. refl) (λ _ _. refl) go
+  where
+    go : (f g : List Node → List ℕ → List Place) (s : List Node) (list : List ℕ)
+        → ((t : List Node) (rest : List ℕ) → length rest < length list → f t rest ≡ g t rest)
+        → (found : Next) → Shorter list found → next-walk tree f s list found ≡ next-walk tree g s list found
+    go _ _ _ _ _ None _ = refl
+    go _ _ s _ agree (Some (nop, rest)) short = agree s rest (short nop rest refl)
+    go _ _ s _ agree (Some (begin_node name, rest)) short =
+        let node : Node = record { tree = tree; name = name; body = rest; parent = parent_of s } in
+        ap (λ more. record { within = s; node = node } ∷ more)
+          (agree (s ++ [ node ]) (contents rest) (omega (short (begin_node name) rest refl, contents-shorter rest)))
+    go _ _ s _ agree (Some (end_node, rest)) short =
+        ap (cond (leb (length s) 1) []) (agree (without_last s) rest (short end_node rest refl))
+    go _ _ _ _ _ (Some (prop _ _, _)) _ = refl
+    go _ _ _ _ _ (Some (end, _)) _ = refl
+
+abbrev pub next-past : (ℕ → List ℕ → Option (List ℕ)) → (inner : ℕ) → List ℕ → Next → Option (List ℕ)
+next-past f inner _ next =
+    elim next [
+      None ↦ None
+    | Some it ↦
+        elim it.0 [
+          nop ↦ f inner it.1
+        | begin_node _ ↦ f (suc inner) (contents it.1)
+        | end_node ↦ elim inner [ zero ↦ Some it.1 | suc less ↦ f less it.1 ]
+        | prop _ _ ↦ None
+        | end ↦ None
+        ]
+    ]
+
+past-local : (f g : ℕ → List ℕ → Option (List ℕ)) (s : ℕ) (list : List ℕ)
+    → ((t : ℕ) (rest : List ℕ) → length rest < length list → f t rest ≡ g t rest)
+    → (found : Next) → Shorter list found → next-past f s list found ≡ next-past g s list found
+past-local _ _ _ _ _ None _ = refl
+past-local _ _ s _ agree (Some (nop, rest)) short = agree s rest (short nop rest refl)
+past-local _ _ s _ agree (Some (begin_node name, rest)) short =
+    agree (suc s) (contents rest) (omega (short (begin_node name) rest refl, contents-shorter rest))
+past-local _ _ zero _ _ (Some (end_node, _)) _ = refl
+past-local _ _ (suc less) _ agree (Some (end_node, rest)) short = agree less rest (short end_node rest refl)
+past-local _ _ _ _ _ (Some (prop _ _, _)) _ = refl
+past-local _ _ _ _ _ (Some (end, _)) _ = refl
+
+pub past-step : (inner : ℕ) (list : List ℕ)
+    → past_node (length list) inner list
+      ≡ next-past (λ s rest. past_node (length rest) s rest) inner list (token list)
+past-step = token_step past_node next-past (λ _ _ _. refl) (λ _ _. refl) past-local
+
+pub past-enough : (a b inner : ℕ) (list : List ℕ) → length list ≤ a → length list ≤ b
+    → past_node a inner list ≡ past_node b inner list
+past-enough = any_fuel past_node next-past (λ _ _ _. refl) (λ _ _. refl) past-local
+
+pub past-node-shorter : (n inner : ℕ) (list after : List ℕ) → past_node n inner list ≡ Some after
+    → length after ≤ length list
+past-node-shorter zero _ _ _ is = absurd (grind only is)
+past-node-shorter (suc n) inner list after is =
+    go inner (token list) (token-shorter list) (past-node-shorter n) is
+  where
+    Known : Type 0
+    Known = (inner : ℕ) (list after : List ℕ) → past_node n inner list ≡ Some after → length after ≤ length list
+    go : (inner : ℕ) (found : Next) → Shorter list found → Known
+        → next-past (past_node n) inner list found ≡ Some after → length after ≤ length list
+    go _ None _ _ is = absurd (grind only is)
+    go s (Some (nop, rest)) short known is = omega (short nop rest refl, known s rest after is)
+    go s (Some (begin_node name, rest)) short known is =
+        omega (short (begin_node name) rest refl, contents-shorter rest, known (suc s) (contents rest) after is)
+    go zero (Some (end_node, rest)) short _ is = grind only (is, short end_node rest refl)
+    go (suc less) (Some (end_node, rest)) short known is = omega (short end_node rest refl, known less rest after is)
+    go _ (Some (prop _ _, _)) _ _ is = absurd (grind only is)
+    go _ (Some (end, _)) _ _ is = absurd (grind only is)
+
+abbrev pub next-children : Node → (⊤ → List ℕ → List Node) → ⊤ → List ℕ → Next → List Node
+next-children node f s _ next =
+    elim next [
+      None ↦ []
+    | Some it ↦
+        elim it.0 [
+          nop ↦ f s it.1
+        | begin_node name ↦
+            record { tree = node.tree; name = name; body = it.1; parent = Some node.body }
+            ∷ elim (past_node (length it.1) 0 (contents it.1)) [ None ↦ [] | Some rest ↦ f s rest ]
+        | end_node ↦ []
+        | prop _ _ ↦ []
+        | end ↦ []
+        ]
+    ]
+
+children-local : (node : Node) (f g : ⊤ → List ℕ → List Node) (s : ⊤) (list : List ℕ)
+    → ((t : ⊤) (rest : List ℕ) → length rest < length list → f t rest ≡ g t rest)
+    → (found : Next) → Shorter list found → next-children node f s list found ≡ next-children node g s list found
+children-local _ _ _ _ _ _ None _ = refl
+children-local _ _ _ s _ agree (Some (nop, rest)) short = agree s rest (short nop rest refl)
+children-local node f g s list agree (Some (begin_node name, rest)) short =
+    ap (λ more. record { tree = node.tree; name = name; body = rest; parent = Some node.body } ∷ more)
+      (then (past_node (length rest) 0 (contents rest)) refl)
+  where
+    then : (found : Option (List ℕ)) → past_node (length rest) 0 (contents rest) ≡ found
+        → elim found [ None ↦ [] | Some more ↦ f s more ] ≡ elim found [ None ↦ [] | Some more ↦ g s more ]
+    then None _ = refl
+    then (Some more) is =
+        agree s more
+          (omega
+            ( short (begin_node name) rest refl, contents-shorter rest
+            , past-node-shorter (length rest) 0 (contents rest) more is
+            ))
+children-local _ _ _ _ _ _ (Some (end_node, _)) _ = refl
+children-local _ _ _ _ _ _ (Some (prop _ _, _)) _ = refl
+children-local _ _ _ _ _ _ (Some (end, _)) _ = refl
+
+pub children-step : (node : Node) (list : List ℕ)
+    → children_in (length list) node list
+      ≡ next-children node (λ _ rest. children_in (length rest) node rest) tt list (token list)
+children-step node =
+    token_step (λ n _. children_in n node) (next-children node) (λ _ _ _. refl) (λ _ _. refl) (children-local node) tt
+
+pub children-enough : (node : Node) (a b : ℕ) (list : List ℕ) → length list ≤ a → length list ≤ b
+    → children_in a node list ≡ children_in b node list
+children-enough node a b =
+    any_fuel (λ n _. children_in n node) (next-children node) (λ _ _ _. refl) (λ _ _. refl) (children-local node) a b
+      tt
+
+-- ---- The whole block
+
+abbrev pub next-end : (⊤ → List ℕ → Bool) → ⊤ → List ℕ → Next → Bool
+next-end f s _ next =
+    elim next [
+      None ↦ false
+    | Some it ↦
+        elim it.0 [
+          nop ↦ f s it.1
+        | end ↦ eqb (length it.1) 0
+        | begin_node _ ↦ false
+        | end_node ↦ false
+        | prop _ _ ↦ false
+        ]
+    ]
+
+pub end-step : (list : List ℕ)
+    → is_end (length list) list ≡ next-end (λ _ rest. is_end (length rest) rest) tt list (token list)
+end-step = token_step (λ n _. is_end n) next-end (λ _ _ _. refl) (λ _ _. refl) go tt
+  where
+    go : (f g : ⊤ → List ℕ → Bool) (s : ⊤) (list : List ℕ)
+        → ((t : ⊤) (rest : List ℕ) → length rest < length list → f t rest ≡ g t rest)
+        → (found : Next) → Shorter list found → next-end f s list found ≡ next-end g s list found
+    go _ _ _ _ _ None _ = refl
+    go _ _ s _ agree (Some (nop, rest)) short = agree s rest (short nop rest refl)
+    go _ _ _ _ _ (Some (begin_node _, _)) _ = refl
+    go _ _ _ _ _ (Some (end_node, _)) _ = refl
+    go _ _ _ _ _ (Some (prop _ _, _)) _ = refl
+    go _ _ _ _ _ (Some (end, _)) _ = refl
+
+abbrev pub next-closes : (strings : List ℕ) → (ℕ → List ℕ → Bool) → (inner : ℕ) → List ℕ → Next → Bool
+next-closes strings f inner _ next =
+    elim next [
+      None ↦ false
+    | Some it ↦
+        elim it.0 [
+          nop ↦ f inner it.1
+        | begin_node _ ↦
+            elim (sound_properties (length it.1) strings it.1) [ None ↦ false | Some rest ↦ f (suc inner) rest ]
+        | end_node ↦ elim inner [ zero ↦ is_end (length it.1) it.1 | suc less ↦ f less it.1 ]
+        | prop _ _ ↦ false
+        | end ↦ false
+        ]
+    ]
+
+pub closes-step : (strings : List ℕ) (inner : ℕ) (list : List ℕ)
+    → closes (length list) inner strings list
+      ≡ next-closes strings (λ s rest. closes (length rest) s strings rest) inner list (token list)
+closes-step strings =
+    token_step (λ n s list. closes n s strings list) (next-closes strings) (λ _ _ _. refl) (λ _ _. refl) go
+  where
+    go : (f g : ℕ → List ℕ → Bool) (s : ℕ) (list : List ℕ)
+        → ((t : ℕ) (rest : List ℕ) → length rest < length list → f t rest ≡ g t rest)
+        → (found : Next) → Shorter list found → next-closes strings f s list found ≡ next-closes strings g s list found
+    go _ _ _ _ _ None _ = refl
+    go _ _ s _ agree (Some (nop, rest)) short = agree s rest (short nop rest refl)
+    go f g s list agree (Some (begin_node name, rest)) short = then (sound_properties (length rest) strings rest) refl
+      where
+        then : (found : Option (List ℕ)) → sound_properties (length rest) strings rest ≡ found
+            → elim found [ None ↦ false | Some more ↦ f (suc s) more ]
+              ≡ elim found [ None ↦ false | Some more ↦ g (suc s) more ]
+        then None _ = refl
+        then (Some more) is =
+            agree (suc s) more
+              (omega (short (begin_node name) rest refl, sound-shorter (length rest) strings rest more is))
+    go _ _ zero _ _ (Some (end_node, _)) _ = refl
+    go _ _ (suc less) _ agree (Some (end_node, rest)) short = agree less rest (short end_node rest refl)
+    go _ _ _ _ _ (Some (prop _ _, _)) _ = refl
+    go _ _ _ _ _ (Some (end, _)) _ = refl
+
+abbrev pub next-root : (List ℕ → List ℕ → Bool) → (strings list : List ℕ) → Next → Bool
+next-root f strings _ next =
+    elim next [
+      None ↦ false
+    | Some it ↦
+        elim it.0 [
+          nop ↦ f strings it.1
+        | begin_node _ ↦
+            elim (sound_properties (length it.1) strings it.1) [
+              None ↦ false
+            | Some rest ↦ closes (length rest) 0 strings rest
+            ]
+        | end_node ↦ false
+        | prop _ _ ↦ false
+        | end ↦ false
+        ]
+    ]
+
+pub root-step : (strings list : List ℕ)
+    → has_root (length list) strings list
+      ≡ next-root (λ s rest. has_root (length rest) s rest) strings list (token list)
+root-step = token_step has_root next-root (λ _ _ _. refl) (λ _ _. refl) go
+  where
+    go : (f g : List ℕ → List ℕ → Bool) (s list : List ℕ)
+        → ((t rest : List ℕ) → length rest < length list → f t rest ≡ g t rest)
+        → (found : Next) → Shorter list found → next-root f s list found ≡ next-root g s list found
+    go _ _ _ _ _ None _ = refl
+    go _ _ s _ agree (Some (nop, rest)) short = agree s rest (short nop rest refl)
+    go _ _ _ _ _ (Some (begin_node _, _)) _ = refl
+    go _ _ _ _ _ (Some (end_node, _)) _ = refl
+    go _ _ _ _ _ (Some (prop _ _, _)) _ = refl
+    go _ _ _ _ _ (Some (end, _)) _ = refl
+
+-- ---- To the next node
+
+-- Some of the nodes `before` have ended, and those that are left are `within`.
+abbrev pub Climbed : Tree → List ℕ → (before : List Node) → (rest : List ℕ) → (within : List Node) → Type 0
+Climbed tree list before rest within =
+    ((depth : ℕ) × (depth ≤ length before) × (within ≡ take depth before))
+    × (walk (length list) tree before list ≡ walk (length rest) tree within rest)
+
+-- ---- What a loop knows of the token that it read
+
+pub took : (list : List ℕ) {found : Option (Token × Bytes)} (it : Token × Bytes)
+    → and_rest found ≡ token list → found ≡ Some it → token list ≡ Some (it.0, it.1.now)
+took _ _ value is = sym value ∙ ap and_rest is
+
+pub took-shorter : (list : List ℕ) {found : Option (Token × Bytes)} (it : Token × Bytes)
+    → and_rest found ≡ token list → found ≡ Some it → length it.1.now < length list
+took-shorter list it value is = token-shorter list it.0 it.1.now (took list it value is)
+
+pub sound-fits : (strings list : List ℕ)
+    → elim (sound_properties (length list) strings list) [ None ↦ ⊤ | Some after ↦ length after ≤ length list ]
+sound-fits strings list = go (sound_properties (length list) strings list) refl
+  where
+    go : (found : Option (List ℕ)) → sound_properties (length list) strings list ≡ found
+        → elim found [ None ↦ ⊤ | Some after ↦ length after ≤ length list ]
+    go None _ = tt
+    go (Some after) is = sound-shorter (length list) strings list after is
+
+pub climb-nop : {tree : Tree} {list : List ℕ} {before : List Node} (rest : List ℕ) (within : List Node)
+    (after : List ℕ) → Climbed tree list before rest within → token rest ≡ Some (nop, after)
+    → Climbed tree list before after within
+climb-nop {tree} rest within after known is =
+    ( known.0
+    , known.1 ∙ nodes-step tree within rest
+      ∙ ap (next-walk tree (λ s more. walk (length more) tree s more) within rest) is
+    )
+
+pub climb-end : {tree : Tree} {list : List ℕ} {before : List Node} (rest : List ℕ) (within : List Node)
+    (after : List ℕ) → Climbed tree list before rest within → token rest ≡ Some (end_node, after)
+    → 1 < length within → Climbed tree list before after (without_last within)
+climb-end {tree} {list} {before} rest within after known is many =
+    ( ( length within - 1, grind only (lengths, known.0.1, known.0.2, many)
+      , ap without_last known.0.2 ∙ shorter known.0.0 (length within) before known.0.1
+          (ap length known.0.2 ∙ taken known.0.0 before known.0.1)
+      )
+    , known.1 ∙ nodes-step tree within rest
+      ∙ ap (next-walk tree (λ s more. walk (length more) tree s more) within rest) is
+      ∙ ap (λ test. cond test [] (walk (length after) tree (without_last within) after)) go_on
+    )
+  where
+    go_on : leb (length within) 1 ≡ false
+    go_on = grind only (many)
+    taken : (n : ℕ) (nodes : List Node) → n ≤ length nodes → length (take n nodes) ≡ n
+    taken n nodes fits = grind only (lengths, fits)
+    twice : (n m : ℕ) (nodes : List Node) → m ≤ n → take m (take n nodes) ≡ take m nodes
+    twice _ zero _ _ = refl
+    twice zero (suc _) _ less = absurd (omega less)
+    twice (suc _) (suc _) [] _ = refl
+    twice (suc n) (suc m) (node ∷ nodes) less = ap (λ more. node ∷ more) (twice n m nodes (omega less))
+    shorter : (depth size : ℕ) (nodes : List Node) → depth ≤ length nodes → size ≡ depth
+        → without_last (take depth nodes) ≡ take (size - 1) nodes
+    shorter depth size nodes fits same_size =
+        ap (λ n. take (n - 1) (take depth nodes)) (taken depth nodes fits)
+        ∙ twice depth (depth - 1) nodes omega
+        ∙ ap (λ n. take (n - 1) nodes) (sym same_size)
+
+pub climb-begin : {tree : Tree} {list : List ℕ} {before : List Node} (rest : List ℕ) (within : List Node)
+    (name after : List ℕ) (parent : Option (List ℕ)) (left : Bytes)
+    → Climbed tree list before rest within → token rest ≡ Some (begin_node name, after) → parent ≡ parent_of within
+    → left.now ≡ contents after
+    → let node : Node = record { tree = tree; name = name; body = after; parent = parent } in
+      IsStep tree list before (Some (node, left)) (within ++ [ node ])
+climb-begin {tree} {list} {before} rest within name after parent left known is above fits =
+    ( known.0.0, known.0.1, ap (λ nodes. nodes ++ [ node ]) known.0.2
+    , known.1 ∙ nodes-step tree within rest
+      ∙ ap (next-walk tree (λ s more. walk (length more) tree s more) within rest) is
+      ∙ ap (λ it. let one : Node = record { tree = tree; name = name; body = after; parent = it } in
+          let place : Place = record { within = within; node = one } in
+          place ∷ walk (length (contents after)) tree (within ++ [ one ]) (contents after)) (sym above)
+      ∙ ap (λ nodes. let place : Place = record { within = nodes; node = node } in
+          place ∷ walk (length (contents after)) tree (within ++ [ node ]) (contents after)) known.0.2
+      ∙ ap (λ more. let place : Place = record { within = take known.0.0 before; node = node } in
+          place ∷ walk (length more) tree (within ++ [ node ]) more) (sym fits)
+    )
+  where
+    node : Node
+    node = record { tree = tree; name = name; body = after; parent = parent }
+
+-- ---- There are fewer nodes, and fewer properties, than bytes.
+
+pub few-places : (n : ℕ) (tree : Tree) (within : List Node) (list : List ℕ) → length (walk n tree within list) ≤ n
+few-places zero _ _ _ = omega
+few-places (suc n) tree within list = go (token list) (few-places n tree)
+  where
+    go : (found : Next) → ((within : List Node) (list : List ℕ) → length (walk n tree within list) ≤ n)
+        → length (next-walk tree (walk n tree) within list found) ≤ suc n
+    go None _ = omega
+    go (Some (nop, rest)) known = omega (known within rest)
+    go (Some (begin_node _, _)) known = omega (known _ _)
+    go (Some (end_node, rest)) known = last (leb (length within) 1)
+      where
+        last : (test : Bool) → length (cond test [] (walk n tree (without_last within) rest)) ≤ suc n
+        last true = omega
+        last false = omega (known (without_last within) rest)
+    go (Some (prop _ _, _)) _ = omega
+    go (Some (end, _)) _ = omega
+
+pub few-properties : (n : ℕ) (strings list : List ℕ) → length (properties_in n strings list) ≤ n
+few-properties zero _ _ = omega
+few-properties (suc n) strings list = go (token list) (few-properties n strings)
+  where
+    go : (found : Next) → ((list : List ℕ) → length (properties_in n strings list) ≤ n)
+        → length (next-properties (properties_in n) strings list found) ≤ suc n
+    go None _ = omega
+    go (Some (nop, rest)) known = omega (known rest)
+    go (Some (prop value offset, rest)) known = named (string_at strings offset)
+      where
+        named : (found : Option (List ℕ))
+            → length (elim found [
+                None ↦ []
+              | Some name ↦ let it : Property = record { name = name; value = value } in it ∷ properties_in n strings
+                rest
+              ]) ≤ suc n
+        named None = omega
+        named (Some _) = omega (known rest)
+    go (Some (begin_node _, _)) _ = omega
+    go (Some (end_node, _)) _ = omega
+    go (Some (end, _)) _ = omega
+
+pub few-children : (n : ℕ) (node : Node) (list : List ℕ) → length (children_in n node list) ≤ n
+few-children zero _ _ = omega
+few-children (suc n) node list = go (token list) (few-children n node)
+  where
+    go : (found : Next) → ((list : List ℕ) → length (children_in n node list) ≤ n)
+        → length (next-children node (λ _. children_in n node) tt list found) ≤ suc n
+    go None _ = omega
+    go (Some (nop, rest)) known = omega (known rest)
+    go (Some (begin_node _, rest)) known = past (past_node (length rest) 0 (contents rest))
+      where
+        past : (found : Option (List ℕ))
+            → suc (length (elim found [ None ↦ [] | Some more ↦ children_in n node more ])) ≤ suc n
+        past None = omega
+        past (Some more) = omega (known more)
+    go (Some (prop _ _, _)) _ = omega
+    go (Some (end_node, _)) _ = omega
+    go (Some (end, _)) _ = omega
+
+pub map-length : {A B : Type 0} (f : A → B) (list : List A) → length (map f list) ≡ length list
+map-length _ [] = refl
+map-length f (_ ∷ rest) = ap suc (map-length f rest)
+
+pub few-shown : (tree : Tree) (within : List Node) (list : List ℕ)
+    → length (map shown (nodes_of (walk (length list) tree within list))) ≤ length list
+few-shown tree within list =
+    let all : List Place = walk (length list) tree within list in
+    omega
+      ( few-places (length list) tree within list, map-length shown (nodes_of all), map-length (λ it. it.node) all )
+
+pub few-deep : (tree : Tree) (within : List Node) (list : List ℕ)
+    → length (map with_depth (walk (length list) tree within list)) ≤ length list
+few-deep tree within list =
+    omega (few-places (length list) tree within list, map-length with_depth (walk (length list) tree within list))

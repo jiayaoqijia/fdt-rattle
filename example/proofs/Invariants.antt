@@ -1,0 +1,16 @@
+-- Copyright 2026 The fdt-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.example.crate.given use is_reserved-given
+from Rattle.example.specs use covered
+from Rattle.fdt.specs use reservations
+from RattleGenerated.Prelude use ◌≡◌
+
+abbrev pub is_reserved {𝓁} : is_reserved-given {𝓁, _}
+is_reserved = record {
+  loop-it = λ now.
+      covered now.address now.it-iterator ≡ covered now.address (reservations now.fdt.now.reserved);
+}

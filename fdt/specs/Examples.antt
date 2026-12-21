@@ -1,0 +1,51 @@
+-- Copyright 2026 The fdt-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A small tree, worked out by hand from chapter 5: `/` with `compatible = "acme"`, and `uart@10` in it with `reg`,
+-- which has one byte. One range of memory is reserved.
+
+from Rattle.fdt.specs.Blocks use Tree, reservations, string_at, text_at, token, tree
+from Rattle.fdt.specs.Laws.Written use made_of
+from Rattle.fdt.specs.Nodes use is_whole, places
+from Rattle.fdt.specs.Writing use Source, branch, leaf, seen, written
+from Rattle.fdt.types use BufferTooSmall
+from RattleGenerated.Prelude use Err, List, Ok, [], refl, take, true, ℕ, ◌≡◌, ◌∷◌
+from package.text.TextBytes use bytes
+from std.List use map
+
+small : Source
+small = record {
+  reserved = [ (0x1000, 0x200) ];
+  holds = [ record { name = bytes "compatible"; value = [ 97, 99, 109, 101, 0 ] } ];
+  inside = branch (bytes "uart@10") [ record { name = bytes "reg"; value = [ 7 ] } ] leaf leaf;
+}
+
+small_bytes : List ℕ
+small_bytes =
+    [ 208, 13, 254, 237, 0, 0, 0, 155, 0, 0, 0, 72, 0, 0, 0, 140, 0, 0, 0, 40, 0, 0, 0, 17, 0, 0, 0, 16, 0, 0,
+      0, 0, 0, 0, 0, 15, 0, 0, 0, 68, 0, 0, 0, 0, 0, 0, 16, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 5, 0, 0, 0, 0, 97, 99, 109, 101, 0,
+      0, 0, 0, 0, 0, 0, 1, 117, 97, 114, 116, 64, 49, 48, 0, 0, 0, 0, 3, 0, 0, 0, 1, 0, 0, 0, 11, 7, 0, 0, 0, 0,
+      0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 9, 99, 111, 109, 112, 97, 116, 105, 98, 108, 101, 0, 114, 101, 103, 0
+    ]
+
+-- The writer gives these bytes.
+is_written : written small ≡ small_bytes
+unfolding small small_bytes native.List.replicate
+is_written = refl
+
+-- What is read from them
+is_read : (x : Tree)
+    × (tree small_bytes ≡ Ok x) × (is_whole x ≡ true) × (reservations x.reserved ≡ [ (0x1000, 0x200) ])
+      × (map seen (places x)
+        ≡ [
+          (0, [], [ record { name = bytes "compatible"; value = [ 97, 99, 109, 101, 0 ] } ]),
+          (1, bytes "uart@10", [ record { name = bytes "reg"; value = [ 7 ] } ])
+        ])
+unfolding small small_bytes token text_at string_at native.List.replicate
+is_read = (made_of small, refl, refl, refl, refl)
+
+-- One byte less is no tree.
+is_short : tree (take 154 small_bytes) ≡ Err BufferTooSmall
+unfolding small_bytes
+is_short = refl

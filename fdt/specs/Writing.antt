@@ -1,0 +1,139 @@
+-- Copyright 2026 The fdt-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A small writer. It gives the bytes of a flattened device tree as chapter 5 lays them out: the header, the memory
+-- reservations, the structure block and the strings block. Each function here writes something before what comes after
+-- it, which is its last argument.
+
+from Prim.Native.Nat use suc
+from Rattle.core.specs.Text.Str use is_utf8
+from Rattle.fdt.specs.Blocks use entries, is_last, padded
+from Rattle.fdt.specs.Nodes use Place, Property, has, properties
+from Rattle.fdt.specs.Values use text
+from RattleGenerated.Prelude use List, [], false, length, true, ℕ, ⊤, ◌%◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌∷◌, ◌≡◌
+from native.List use replicate
+
+-- ---- What is written
+
+-- Nodes beside each other, each with its properties and the nodes in it
+pub data Forest : Type 0 where
+  leaf : Forest
+  branch : (name : List ℕ) (holds : List Property) (inside next : Forest) → Forest
+
+-- The root has no name.
+pub record Source : Type 0 where
+  pub reserved : List (ℕ × ℕ)
+  pub holds : List Property
+  pub inside : Forest
+
+-- ---- Pieces
+
+-- A big-endian number of four bytes
+abbrev pub put_cell : ℕ → List ℕ → List ℕ
+put_cell n rest = (n / 16777216) ∷ (n / 65536 % 256) ∷ (n / 256 % 256) ∷ (n % 256) ∷ rest
+
+-- One of eight bytes
+abbrev pub put_double : ℕ → List ℕ → List ℕ
+put_double n rest = put_cell (n / 4294967296) (put_cell (n % 4294967296) rest)
+
+-- Some bytes, with zeros up to a multiple of four
+abbrev pub put_padded : (list rest : List ℕ) → List ℕ
+put_padded list rest = list ++ replicate (padded (length list) - length list) 0 ++ rest
+
+-- ---- The structure block
+
+-- A name takes its bytes and a zero in the strings block, where the next name is after that.
+abbrev pub after_name : (offset : ℕ) → Property → ℕ
+after_name offset it = offset + (length it.name + 1)
+
+abbrev pub after_names : (offset : ℕ) → List Property → ℕ
+after_names offset [] = offset
+after_names offset (it ∷ holds) = after_names (after_name offset it) holds
+
+abbrev pub after_forest : (offset : ℕ) → Forest → ℕ
+after_forest offset leaf = offset
+after_forest offset (branch _ holds inside next) = after_forest (after_forest (after_names offset holds) inside) next
+
+abbrev pub put_properties : (offset : ℕ) → List Property → List ℕ → List ℕ
+put_properties _ [] rest = rest
+put_properties offset (it ∷ holds) rest =
+    put_cell 3 (put_cell (length it.value) (put_cell offset
+      (put_padded it.value (put_properties (after_name offset it) holds rest))))
+
+abbrev pub put_forest : (offset : ℕ) → Forest → List ℕ → List ℕ
+put_forest _ leaf rest = rest
+put_forest offset (branch name holds inside next) rest =
+    put_cell 1 (put_padded (name ++ [ 0 ]) (put_properties offset holds
+      (put_forest (after_names offset holds) inside (put_cell 2
+        (put_forest (after_forest (after_names offset holds) inside) next rest)))))
+
+abbrev pub structure_of : Source → List ℕ
+structure_of source = put_forest 0 (branch [] source.holds source.inside leaf) (put_cell 9 [])
+
+-- ---- The strings block
+
+abbrev pub put_names : List Property → List ℕ → List ℕ
+put_names [] rest = rest
+put_names (it ∷ holds) rest = it.name ++ 0 ∷ put_names holds rest
+
+abbrev pub put_strings : Forest → List ℕ → List ℕ
+put_strings leaf rest = rest
+put_strings (branch _ holds inside next) rest = put_names holds (put_strings inside (put_strings next rest))
+
+abbrev pub strings_of : Source → List ℕ
+strings_of source = put_strings (branch [] source.holds source.inside leaf) []
+
+-- ---- The memory reservations and the header
+
+abbrev pub put_entries : List (ℕ × ℕ) → List ℕ → List ℕ
+put_entries [] rest = put_double 0 (put_double 0 rest)
+put_entries (it ∷ entries) rest = put_double it.0 (put_double it.1 (put_entries entries rest))
+
+abbrev pub reserved_size : List (ℕ × ℕ) → ℕ
+reserved_size entries = 16 * length entries + 16
+
+abbrev pub total_of : Source → ℕ
+total_of source = 40 + reserved_size source.reserved + length (structure_of source) + length (strings_of source)
+
+abbrev pub written : Source → List ℕ
+written source =
+    let at_structure = 40 + reserved_size source.reserved in
+    put_cell 0xd00dfeed (put_cell (total_of source)
+      (put_cell at_structure (put_cell (at_structure + length (structure_of source))
+        (put_cell 40 (put_cell 17 (put_cell 16 (put_cell 0
+          (put_cell (length (strings_of source)) (put_cell (length (structure_of source))
+            (put_entries source.reserved (structure_of source ++ strings_of source)))))))))))
+
+-- ---- What can be written
+
+-- A text that has no zero in it
+abbrev pub IsText : List ℕ → Type 0
+IsText text = (has 0 text ≡ false) × (is_utf8 text ≡ true)
+
+abbrev pub AreProperties : List Property → Type 0
+AreProperties [] = ⊤
+AreProperties (it ∷ rest) = IsText it.name × (length it.value < 4294967296) × AreProperties rest
+
+abbrev pub IsForest : Forest → Type 0
+IsForest leaf = ⊤
+IsForest (branch name holds inside next) = IsText name × AreProperties holds × IsForest inside × IsForest next
+
+-- Two zeros would end the list.
+abbrev pub AreEntries : List (ℕ × ℕ) → Type 0
+AreEntries [] = ⊤
+AreEntries (it ∷ rest) =
+    (it.0 < 18446744073709551616) × (it.1 < 18446744073709551616) × (is_last it ≡ false) × AreEntries rest
+
+-- The header has four bytes for the size of everything.
+abbrev pub CanBeWritten : Source → Type 0
+CanBeWritten source =
+    AreEntries source.reserved × AreProperties source.holds × IsForest source.inside × (total_of source < 4294967296)
+
+-- ---- What is in it: each node with its depth, name and properties, before those in it
+
+abbrev pub listed : (depth : ℕ) → Forest → List (ℕ × List ℕ × List Property)
+listed _ leaf = []
+listed depth (branch name holds inside next) = (depth, name, holds) ∷ listed (suc depth) inside ++ listed depth next
+
+abbrev pub seen : Place → ℕ × List ℕ × List Property
+seen place = (length place.within, place.node.name, properties place.node)

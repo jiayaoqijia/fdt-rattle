@@ -1,0 +1,706 @@
+-- Copyright 2026 The fdt-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The answers to the goals that the default tactic leaves.
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Lists
+pub mod Paths
+pub mod Scans
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from Rattle.core.specs.Text.Str use is_utf8
+from Rattle.fdt.crate.needs use
+    impl-Fdt-a-all_nodes-returns-clause-few-goal, impl-Fdt-a-all_nodes_with_depth-returns-clause-few-goal,
+    impl-Fdt-a-cpus-returns-clause-few-goal, impl-Fdt-a-find-returns-goal,
+    impl-Fdt-a-find_all_nodes-returns-clause-few-goal, impl-Fdt-a-memory_reservations-returns-clause-few-goal,
+    impl-Fdt-a-strings-returns-clause-few-goal, node-impl-FdtNode-b-a-children-returns-clause-few-goal,
+    node-impl-FdtNode-b-a-children-returns-goal, node-impl-FdtNode-b-a-interrupts-returns-clause-few-goal,
+    node-impl-FdtNode-b-a-properties-returns-clause-few-goal, node-impl-FdtNode-b-a-raw_reg-returns-clause-few-goal,
+    node-impl-FdtNode-b-a-reg-returns-clause-few-goal,
+    node-impl-Iterator-for-Children-b-a-next-returns-in-BeginNode-goal,
+    node-impl-Iterator-for-Children-b-a-next-tokens-preserved-goal,
+    node-impl-Iterator-for-Children-b-a-next-tokens-smaller-goal,
+    node-impl-Iterator-for-MemoryReservations-a-next-returns-goal,
+    node-impl-Iterator-for-Numbers-a-next-returns-goal,
+    node-impl-Iterator-for-Properties-a-next-returns-in-Prop-goal,
+    node-impl-Iterator-for-Properties-a-next-tokens-preserved-goal,
+    node-impl-Iterator-for-Properties-a-next-tokens-smaller-goal,
+    node-impl-Iterator-for-RawRegions-a-next-returns-goal, node-impl-Iterator-for-Regions-a-next-returns-goal,
+    node-impl-Iterator-for-Regions-a-next-returns-then-size-eq0-goal, node-text-returns-goal,
+    node-text-zeros-preserved-goal, parsing-impl-Iterator-for-Strings-a-next-returns-goal,
+    parsing-same-returns-goal, parsing-string_at-returns-goal, parsing-text_at-returns-goal,
+    parsing-text_at-returns-in_err-end-goal, parsing-token-returns-goal, parsing-token-returns-in_err-kind-goal,
+    parsing-token-returns-in_err-name-goal, parsing-token-returns-in_err-offset-goal,
+    parsing-token-returns-in_err-size-goal, parsing-token-returns-then-kind-eq1-goal,
+    parsing-token-returns-then-kind-eq2-goal, parsing-token-returns-then-kind-eq3-goal,
+    parsing-token-returns-then-kind-eq4-goal, parsing-token-returns-then-kind-eq9-goal,
+    parsing-token-returns-then-size-len-goal, parsing-zero_at-bytes-preserved-goal,
+    parsing-zero_at-returns-then-bytes-eq0-goal, path-before-bytes-preserved-goal, path-before-returns-goal,
+    path-cut-returns-goal, path-cut-split_at-rest-requires-goal,
+    path-impl-Iterator-for-NodesAt-b-a-p-next-invariant_of-self-2-goal,
+    path-impl-Iterator-for-NodesAt-b-a-p-next-invariant_of-self-goal,
+    path-impl-Iterator-for-NodesAt-b-a-p-next-nodes-init-goal,
+    path-impl-Iterator-for-NodesAt-b-a-p-next-nodes-preserved-goal,
+    path-impl-Iterator-for-NodesAt-b-a-p-next-nodes-smaller-goal,
+    path-impl-Iterator-for-NodesAt-b-a-p-next-overflow_sub-depth-goal,
+    path-impl-Iterator-for-NodesAt-b-a-p-next-returns-goal,
+    path-impl-Iterator-for-NodesAt-b-a-p-next-returns-then-visit-goal,
+    path-impl-Route-p-visit-overflow_add-matched-goal, path-is_named-returns-goal,
+    path-nodes_at-returns-clause-few-goal, standard_nodes-impl-Aliases-b-a-all-returns-clause-few-goal,
+    standard_nodes-impl-Compatible-a-all-returns-clause-few-goal,
+    standard_nodes-impl-CpuIds-a-all-returns-clause-few-goal,
+    standard_nodes-impl-Iterator-for-Texts-a-next-returns-goal, walk-closes-returns-then-inner-eq0-goal,
+    walk-closes-tokens-preserved-goal, walk-closes-tokens-smaller-goal, walk-contents-tokens-preserved-goal,
+    walk-contents-tokens-smaller-goal, walk-ends_reserved-entries-preserved-goal,
+    walk-has_root-returns-in-BeginNode-goal, walk-has_root-tokens-preserved-goal, walk-has_root-tokens-smaller-goal,
+    walk-is_end-returns-in-End-goal, walk-is_end-tokens-preserved-goal, walk-is_end-tokens-smaller-goal,
+    walk-past_node-returns-then-inner-eq0-goal, walk-past_node-tokens-preserved-goal,
+    walk-past_node-tokens-smaller-goal, walk-sound_properties-returns-goal,
+    walk-sound_properties-tokens-preserved-goal, walk-sound_properties-tokens-smaller-goal,
+    walk-step-returns-in-BeginNode-goal, walk-step-tokens-init-goal, walk-step-tokens-preserved-goal,
+    walk-step-tokens-smaller-goal
+from Rattle.fdt.crate.proofs.Lists use
+    ends-step, entries-step, few-aliases, few-cpus, few-entries, few-listed, few-numbers, few-raw, few-regions,
+    few-texts, listed-bad, listed-good, numbers-step, raw-step, regions-step, texts-step
+from Rattle.fdt.crate.proofs.Paths use
+    Agrees, Left, agrees-after, before-fits, below, cut-at-end, cut-at-slash, few-left, found-or-not, is-named-long,
+    is-named-short, node-at-tree, nothing-left, one-less, some-after
+from Rattle.fdt.crate.proofs.Scans use
+    NoZero, NotYet, before-end, before-found, before-next, before-start, equal-same, read-no, read-yes, reads-no,
+    reads-yes, take-all, text-found, text-none, trims-end, trims-next, trims-nothing, trims-start, zero-found,
+    zero-next, zero-start
+from Rattle.fdt.specs.Blocks use string_at, token, tree
+from Rattle.fdt.specs.Laws.Tokens use
+    Climbed, children-enough, children-step, climb-begin, climb-end, climb-nop, closes-step, contents-shorter,
+    contents-step, end-step, few-children, few-deep, few-properties, few-shown, past-enough, past-step,
+    properties-step, root-step, sound-fits, sound-step, took, took-shorter
+from Rattle.fdt.specs.Nodes use Node, before, children, children_in, contents, parent_of, same, split
+from Rattle.fdt.specs.Values use trimmed
+from Rattle.fdt.specs.Views use IsCut, IsStep, IsZeroAt, here
+from RattleGenerated.Prelude use
+    List, Some, [], cond, drop, false, inl, inr, length, refl, take, true, ℕ, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.List use get_elem?
+from package.text.TextBytes use bytes
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, zero-start, before-start, trims-start, contents-shorter)
+
+-- ---- Numbers, texts and tokens
+
+pub parsing-zero_at-returns-then-bytes-eq0 {𝓁} : parsing-zero_at-returns-then-bytes-eq0-goal {𝓁}
+parsing-zero_at-returns-then-bytes-eq0 known =
+    zero-found known.args.bytes.now known.bytes.i known.element-bytes.value known.bytes.invariant
+      known.element-bytes.is known.if-bytes-eq0.is
+
+pub parsing-zero_at-bytes-preserved {𝓁} : parsing-zero_at-bytes-preserved-goal {𝓁}
+parsing-zero_at-bytes-preserved known =
+    subst (NoZero known.args.bytes.now) (sym known.i.is)
+      (zero-next known.args.bytes.now known.bytes.i known.element-bytes.value known.bytes.invariant
+        known.element-bytes.is known.if-bytes-eq0.is)
+
+pub parsing-text_at-returns-in_err-end {𝓁} : parsing-text_at-returns-in_err-end-goal {𝓁}
+parsing-text_at-returns-in_err-end known =
+    sym (text-none known.args.bytes.now
+      (subst (IsZeroAt known.args.bytes.now) known.in_err-end.is known.zero_at-end.ensures.value))
+
+pub parsing-text_at-returns {𝓁} : parsing-text_at-returns-goal {𝓁}
+parsing-text_at-returns known =
+    let i : ℕ = known.in_ok-end.field-0 in
+    let front : known.split_at-text.result.0.now ≡ take i known.args.bytes.now = known.split_at-text.ensures.front in
+    let there : IsZeroAt known.args.bytes.now (Some i) =
+      subst (IsZeroAt known.args.bytes.now) known.in_ok-end.is known.zero_at-end.ensures.value in
+    elim known.match-from_utf8.branch [
+      | inl way ↦
+        ap here way.value-is ∙ read-yes way.in-Ok.field-0 known.from_utf8.ensures.value way.in-Ok.is front
+        ∙ sym (text-found known.args.bytes.now i there)
+      | inr way ↦
+        ap here way.value-is ∙ read-no way.in-Err.field-0 known.from_utf8.ensures.value way.in-Err.is front
+        ∙ sym (text-found known.args.bytes.now i there)
+    ]
+
+pub parsing-token-returns-in_err-kind {𝓁} : parsing-token-returns-in_err-kind-goal {𝓁}
+unfolding token
+parsing-token-returns-in_err-kind known = grind_qf
+
+pub parsing-token-returns-in_err-name {𝓁} : parsing-token-returns-in_err-name-goal {𝓁}
+unfolding token
+parsing-token-returns-in_err-name known = grind_qf
+
+pub parsing-token-returns-then-kind-eq1 {𝓁} : parsing-token-returns-then-kind-eq1-goal {𝓁}
+unfolding token
+parsing-token-returns-then-kind-eq1 known = grind_qf
+
+pub parsing-token-returns-then-kind-eq2 {𝓁} : parsing-token-returns-then-kind-eq2-goal {𝓁}
+unfolding token
+parsing-token-returns-then-kind-eq2 known = grind_qf
+
+pub parsing-token-returns-in_err-size {𝓁} : parsing-token-returns-in_err-size-goal {𝓁}
+unfolding token
+parsing-token-returns-in_err-size known = grind_qf
+
+pub parsing-token-returns-in_err-offset {𝓁} : parsing-token-returns-in_err-offset-goal {𝓁}
+unfolding token
+parsing-token-returns-in_err-offset known = grind_qf
+
+pub parsing-token-returns-then-size-len {𝓁} : parsing-token-returns-then-size-len-goal {𝓁}
+unfolding token
+parsing-token-returns-then-size-len known = grind_qf
+
+pub parsing-token-returns-then-kind-eq3 {𝓁} : parsing-token-returns-then-kind-eq3-goal {𝓁}
+unfolding token
+parsing-token-returns-then-kind-eq3 known = grind_qf
+
+pub parsing-token-returns-then-kind-eq4 {𝓁} : parsing-token-returns-then-kind-eq4-goal {𝓁}
+unfolding token
+parsing-token-returns-then-kind-eq4 known = grind_qf
+
+pub parsing-token-returns-then-kind-eq9 {𝓁} : parsing-token-returns-then-kind-eq9-goal {𝓁}
+unfolding token
+parsing-token-returns-then-kind-eq9 known = grind_qf
+
+pub parsing-token-returns {𝓁} : parsing-token-returns-goal {𝓁}
+unfolding token
+parsing-token-returns known = grind_qf
+
+pub parsing-same-returns {𝓁} : parsing-same-returns-goal {𝓁}
+parsing-same-returns known =
+    known.eq.ensures.value ∙ equal-same known.args.one.now known.args.other.now
+
+pub parsing-string_at-returns {𝓁} : parsing-string_at-returns-goal {𝓁}
+unfolding string_at
+parsing-string_at-returns known =
+    grind_qf
+
+pub parsing-impl-Iterator-for-Strings-a-next-returns {𝓁} : parsing-impl-Iterator-for-Strings-a-next-returns-goal {𝓁}
+parsing-impl-Iterator-for-Strings-a-next-returns known =
+    grind_qf (texts-step known.fields_of-self.rest.now)
+
+-- ---- Loops that look for a byte
+
+pub path-before-bytes-preserved {𝓁} : path-before-bytes-preserved-goal {𝓁}
+path-before-bytes-preserved known =
+    subst (NotYet known.args.byte known.args.bytes.now) (sym known.i.is)
+      (before-next known.args.byte known.args.bytes.now known.bytes.i known.element-bytes.value known.bytes.invariant
+        known.element-bytes.is known.if-bytes-byte.is)
+
+-- ---- Loops over tokens
+
+pub walk-contents-tokens-preserved {𝓁} : walk-contents-tokens-preserved-goal {𝓁}
+walk-contents-tokens-preserved known =
+    grind_qf (contents-step known.tokens.rest.now)
+
+pub walk-contents-tokens-smaller {𝓁} : walk-contents-tokens-smaller-goal {𝓁}
+walk-contents-tokens-smaller known =
+    took-shorter known.tokens.rest.now known.in-Some.field-0 known.token.ensures.value known.in-Some.is
+
+pub walk-past_node-returns-then-inner-eq0 {𝓁} : walk-past_node-returns-then-inner-eq0-goal {𝓁}
+walk-past_node-returns-then-inner-eq0 known =
+    grind_qf (past-step known.tokens.inner known.tokens.rest.now)
+
+pub walk-past_node-tokens-preserved {𝓁} : walk-past_node-tokens-preserved-goal {𝓁}
+walk-past_node-tokens-preserved known =
+    grind_qf (past-step known.tokens.inner known.tokens.rest.now, took-shorter known.tokens.rest.now
+      known.in_ok-token.field-0 known.token.ensures.value known.in_ok-token.is, contents-shorter
+        known.in_ok-token.field-0.1.now)
+
+pub walk-past_node-tokens-smaller {𝓁} : walk-past_node-tokens-smaller-goal {𝓁}
+walk-past_node-tokens-smaller known =
+    grind_qf (took-shorter known.tokens.rest.now known.in_ok-token.field-0 known.token.ensures.value
+      known.in_ok-token.is, contents-shorter known.in_ok-token.field-0.1.now)
+
+pub node-impl-Iterator-for-Properties-a-next-returns-in-Prop {𝓁} :
+  node-impl-Iterator-for-Properties-a-next-returns-in-Prop-goal {𝓁}
+node-impl-Iterator-for-Properties-a-next-returns-in-Prop known =
+    grind_qf (properties-step known.fields_of-self.strings.now known.tokens.rest.now)
+
+pub node-impl-Iterator-for-Properties-a-next-tokens-preserved {𝓁} :
+  node-impl-Iterator-for-Properties-a-next-tokens-preserved-goal {𝓁}
+node-impl-Iterator-for-Properties-a-next-tokens-preserved known =
+    grind_qf (properties-step known.fields_of-self.strings.now known.tokens.rest.now)
+
+pub node-impl-Iterator-for-Properties-a-next-tokens-smaller {𝓁} :
+  node-impl-Iterator-for-Properties-a-next-tokens-smaller-goal {𝓁}
+node-impl-Iterator-for-Properties-a-next-tokens-smaller known =
+    took-shorter known.tokens.rest.now known.in_ok-token.field-0 known.token.ensures.value known.in_ok-token.is
+
+pub node-impl-Iterator-for-Children-b-a-next-returns-in-BeginNode {𝓁} :
+  node-impl-Iterator-for-Children-b-a-next-returns-in-BeginNode-goal {𝓁}
+node-impl-Iterator-for-Children-b-a-next-returns-in-BeginNode known =
+    grind_qf
+      ( children-step known.fields_of-self.parent known.tokens.rest.now
+      , past-enough (length known.in_ok-token.field-0.1.now) (length (contents known.in_ok-token.field-0.1.now)) 0
+          (contents known.in_ok-token.field-0.1.now) (contents-shorter known.in_ok-token.field-0.1.now) omega
+      )
+
+pub node-impl-Iterator-for-Children-b-a-next-tokens-preserved {𝓁} :
+  node-impl-Iterator-for-Children-b-a-next-tokens-preserved-goal {𝓁}
+node-impl-Iterator-for-Children-b-a-next-tokens-preserved known =
+    grind_qf (children-step known.fields_of-self.parent known.tokens.rest.now)
+
+pub node-impl-Iterator-for-Children-b-a-next-tokens-smaller {𝓁} :
+  node-impl-Iterator-for-Children-b-a-next-tokens-smaller-goal {𝓁}
+node-impl-Iterator-for-Children-b-a-next-tokens-smaller known =
+    took-shorter known.tokens.rest.now known.in_ok-token.field-0 known.token.ensures.value known.in_ok-token.is
+
+-- ---- To the next node
+
+-- ---- The whole tree
+
+pub walk-ends_reserved-entries-preserved {𝓁} : walk-ends_reserved-entries-preserved-goal {𝓁}
+walk-ends_reserved-entries-preserved known =
+    grind_qf (ends-step known.entries.rest.now)
+
+pub walk-sound_properties-returns {𝓁} : walk-sound_properties-returns-goal {𝓁}
+walk-sound_properties-returns known =
+    grind_qf (sound-step known.args.strings.now known.tokens.rest.now)
+
+pub walk-sound_properties-tokens-preserved {𝓁} : walk-sound_properties-tokens-preserved-goal {𝓁}
+walk-sound_properties-tokens-preserved known =
+    grind_qf (sound-step known.args.strings.now known.tokens.rest.now)
+
+pub walk-sound_properties-tokens-smaller {𝓁} : walk-sound_properties-tokens-smaller-goal {𝓁}
+walk-sound_properties-tokens-smaller known =
+    took-shorter known.tokens.rest.now known.in_ok-token.field-0 known.token.ensures.value known.in_ok-token.is
+
+pub walk-is_end-returns-in-End {𝓁} : walk-is_end-returns-in-End-goal {𝓁}
+walk-is_end-returns-in-End known =
+    grind_qf (end-step known.tokens.rest.now)
+
+pub walk-is_end-tokens-preserved {𝓁} : walk-is_end-tokens-preserved-goal {𝓁}
+walk-is_end-tokens-preserved known =
+    grind_qf (end-step known.tokens.rest.now)
+
+pub walk-is_end-tokens-smaller {𝓁} : walk-is_end-tokens-smaller-goal {𝓁}
+walk-is_end-tokens-smaller known =
+    took-shorter known.tokens.rest.now known.in-Some.field-0 known.token.ensures.value known.in-Some.is
+
+pub walk-has_root-returns-in-BeginNode {𝓁} : walk-has_root-returns-in-BeginNode-goal {𝓁}
+walk-has_root-returns-in-BeginNode known =
+    grind_qf (root-step known.args.strings.now known.tokens.rest.now)
+
+pub walk-has_root-tokens-preserved {𝓁} : walk-has_root-tokens-preserved-goal {𝓁}
+walk-has_root-tokens-preserved known =
+    grind_qf (root-step known.args.strings.now known.tokens.rest.now)
+
+pub walk-has_root-tokens-smaller {𝓁} : walk-has_root-tokens-smaller-goal {𝓁}
+walk-has_root-tokens-smaller known =
+    took-shorter known.tokens.rest.now known.in-Some.field-0 known.token.ensures.value known.in-Some.is
+
+pub walk-closes-returns-then-inner-eq0 {𝓁} : walk-closes-returns-then-inner-eq0-goal {𝓁}
+walk-closes-returns-then-inner-eq0 known =
+    grind_qf (closes-step known.args.strings.now known.tokens.inner known.tokens.rest.now)
+
+pub walk-closes-tokens-preserved {𝓁} : walk-closes-tokens-preserved-goal {𝓁}
+walk-closes-tokens-preserved known =
+    grind_qf
+      ( closes-step known.args.strings.now known.tokens.inner known.tokens.rest.now
+      , took-shorter known.tokens.rest.now known.in-Some.field-0 known.token.ensures.value known.in-Some.is
+      , sound-fits known.args.strings.now known.in-Some.field-0.1.now
+      )
+
+pub walk-closes-tokens-smaller {𝓁} : walk-closes-tokens-smaller-goal {𝓁}
+walk-closes-tokens-smaller known =
+    grind_qf
+      ( took-shorter known.tokens.rest.now known.in-Some.field-0 known.token.ensures.value known.in-Some.is
+      , sound-fits known.args.strings.now known.in-Some.field-0.1.now
+      )
+
+-- ---- To the next node
+
+pub walk-step-tokens-init {𝓁} : walk-step-tokens-init-goal {𝓁}
+walk-step-tokens-init known =
+    ((length known.args.within.old, omega, sym (take-all known.args.within.old)), refl)
+
+pub walk-step-tokens-preserved {𝓁} : walk-step-tokens-preserved-goal {𝓁}
+walk-step-tokens-preserved known =
+    elim known.after-match-token.branch [
+      | inl way ↦
+        subst (λ nodes. Climbed known.args.tree.now known.args.bytes.now known.args.within.old
+            known.in_ok-token.field-0.1.now nodes)
+          (sym way.within-is)
+          (climb-nop known.tokens.rest.now known.tokens.within known.in_ok-token.field-0.1.now known.tokens.invariant
+            (took known.tokens.rest.now known.in_ok-token.field-0 known.token.ensures.value known.in_ok-token.is
+          ∙ ap (λ it. Some (it, known.in_ok-token.field-0.1.now)) way.in-Nop.is))
+      | inr way ↦
+        subst (λ nodes. Climbed known.args.tree.now known.args.bytes.now known.args.within.old
+            known.in_ok-token.field-0.1.now nodes)
+          (sym (way.within-is ∙ way.pop.ensures.rest))
+          (climb-end known.tokens.rest.now known.tokens.within known.in_ok-token.field-0.1.now known.tokens.invariant
+            (took known.tokens.rest.now known.in_ok-token.field-0 known.token.ensures.value known.in_ok-token.is
+          ∙ ap (λ it. Some (it, known.in_ok-token.field-0.1.now)) way.in-EndNode.is)
+            (grind only (way.len.ensures.value, way.if-len-le1.is)))
+    ]
+
+pub walk-step-tokens-smaller {𝓁} : walk-step-tokens-smaller-goal {𝓁}
+walk-step-tokens-smaller known =
+    took-shorter known.tokens.rest.now known.in_ok-token.field-0 known.token.ensures.value known.in_ok-token.is
+
+pub walk-step-returns-in-BeginNode {𝓁} : walk-step-returns-in-BeginNode-goal {𝓁}
+walk-step-returns-in-BeginNode known =
+    let node : Node = record {
+      tree = known.args.tree.now; name = known.in-BeginNode.field-0.now; body = known.in_ok-token.field-0.1.now;
+      parent = here known.if-count-eq0.parent
+    } in
+    subst (λ nodes. IsStep known.args.tree.now known.args.bytes.now known.args.within.old
+        (Some (node, known.contents.result)) nodes)
+      (sym known.push.ensures.value)
+      (climb-begin known.tokens.rest.now known.tokens.within known.in-BeginNode.field-0.now
+          known.in_ok-token.field-0.1.now
+        (here known.if-count-eq0.parent) known.contents.result known.tokens.invariant
+        (took known.tokens.rest.now known.in_ok-token.field-0 known.token.ensures.value known.in_ok-token.is
+          ∙ ap (λ it. Some (it, known.in_ok-token.field-0.1.now)) known.in-BeginNode.is)
+        above known.contents.ensures.value)
+  where
+    above : here known.if-count-eq0.parent ≡ parent_of known.tokens.within
+    above = elim known.if-count-eq0.branch [ inl way ↦ grind_qf | inr way ↦ grind_qf ]
+
+pub path-before-returns {𝓁} : path-before-returns-goal {𝓁}
+path-before-returns known =
+    known.split_at.ensures.front
+    ∙ elim known.after-bytes.branch [
+        | inl way ↦
+          before-found known.args.byte known.args.bytes.now known.bytes.i way.element-bytes.value known.bytes.invariant
+            way.element-bytes.is way.if-bytes-byte.is
+        | inr way ↦
+          before-end known.args.byte known.args.bytes.now known.bytes.i known.bytes.invariant
+            (omega (known.len.ensures.value, way.bytes-test.is))
+      ]
+
+pub node-text-zeros-preserved {𝓁} : node-text-zeros-preserved-goal {𝓁}
+node-text-zeros-preserved known =
+    trims-next known.args.value.now known.zeros.size known.size.result known.element-value.value known.zeros.invariant
+      known.size.is known.if-size-gt0.is (ap (get_elem? known.args.value.now) known.size.is ∙ known.element-value.is)
+      known.if-value-eq0.is
+
+pub node-text-returns {𝓁} : node-text-returns-goal {𝓁}
+node-text-returns known =
+    let front : known.split_at.result.0.now ≡ trimmed known.args.value.now =
+      known.split_at.ensures.front
+      ∙ elim known.not-then-size-gt0.branch [
+          | inl way ↦
+            trims-nothing known.args.value.now known.zeros.size known.zeros.invariant
+              (λ some. omega (some, way.if-size-gt0.is))
+          | inr way ↦
+            trims-end known.args.value.now known.zeros.size way.element-value.value known.zeros.invariant
+              way.if-size-gt0.is way.element-value.is way.if-value-eq0.is
+        ] in
+    elim known.match-from_utf8.branch [
+      | inl way ↦ ap here way.value-is ∙ read-yes way.in-Ok.field-0 known.from_utf8.ensures.value way.in-Ok.is front
+      | inr way ↦ ap here way.value-is ∙ read-no way.in-Err.field-0 known.from_utf8.ensures.value way.in-Err.is front
+    ]
+
+-- ---- What is in a property
+
+pub node-impl-Iterator-for-Numbers-a-next-returns {𝓁} : node-impl-Iterator-for-Numbers-a-next-returns-goal {𝓁}
+node-impl-Iterator-for-Numbers-a-next-returns known =
+    grind_qf (numbers-step known.fields_of-self.count known.fields_of-self.rest.now)
+
+pub node-impl-Iterator-for-Regions-a-next-returns-then-size-eq0 {𝓁} :
+  node-impl-Iterator-for-Regions-a-next-returns-then-size-eq0-goal {𝓁}
+node-impl-Iterator-for-Regions-a-next-returns-then-size-eq0 known =
+    grind_qf (regions-step known.fields_of-self.address known.fields_of-self.size known.fields_of-self.rest.now)
+
+pub node-impl-Iterator-for-Regions-a-next-returns {𝓁} : node-impl-Iterator-for-Regions-a-next-returns-goal {𝓁}
+node-impl-Iterator-for-Regions-a-next-returns known =
+    grind_qf (regions-step known.fields_of-self.address known.fields_of-self.size known.fields_of-self.rest.now)
+
+pub node-impl-Iterator-for-RawRegions-a-next-returns {𝓁} : node-impl-Iterator-for-RawRegions-a-next-returns-goal {𝓁}
+node-impl-Iterator-for-RawRegions-a-next-returns known =
+    grind_qf (raw-step known.fields_of-self.address known.fields_of-self.size known.fields_of-self.rest.now)
+
+pub node-impl-Iterator-for-MemoryReservations-a-next-returns {𝓁} :
+  node-impl-Iterator-for-MemoryReservations-a-next-returns-goal {𝓁}
+node-impl-Iterator-for-MemoryReservations-a-next-returns known =
+    grind_qf (entries-step known.fields_of-self.rest.now)
+
+pub standard_nodes-impl-Iterator-for-Texts-a-next-returns {𝓁} :
+  standard_nodes-impl-Iterator-for-Texts-a-next-returns-goal {𝓁}
+standard_nodes-impl-Iterator-for-Texts-a-next-returns known =
+    let list : List ℕ = known.fields_of-self.rest.now in
+    let some : 0 < length list = omega (known.len.ensures.value, known.if-len-eq0.is) in
+    let front : known.before-next.result.now ≡ before 0 list = known.before-next.ensures.value in
+    elim known.match-from_utf8.branch [
+      | inl way ↦
+        let good : (is_utf8 known.before-next.result.now ≡ true) ×
+              (way.in-Ok.field-0.now ≡ known.before-next.result.now) =
+          reads-yes way.in-Ok.field-0 known.from_utf8.ensures.value way.in-Ok.is in
+        grind_qf (listed-good list some (ap is_utf8 (sym front) ∙ good.0), good.1)
+      | inr way ↦
+        let bad : is_utf8 known.before-next.result.now ≡ false =
+          reads-no way.in-Err.field-0 known.from_utf8.ensures.value way.in-Err.is in
+        grind_qf (listed-bad list some (ap is_utf8 (sym front) ∙ bad))
+    ]
+
+-- ---- There are fewer items than addresses.
+
+pub impl-Fdt-a-all_nodes-returns-clause-few {𝓁} : impl-Fdt-a-all_nodes-returns-clause-few-goal {𝓁}
+impl-Fdt-a-all_nodes-returns-clause-few known =
+    below _ (length known.fields_of-self.structure.now) _
+      (few-shown known.args.self.now known.new.result known.fields_of-self.structure.now)
+          known.ranges-fields_of-self.self-structure-length known.wide_words.address_space
+
+pub impl-Fdt-a-all_nodes_with_depth-returns-clause-few {𝓁} : impl-Fdt-a-all_nodes_with_depth-returns-clause-few-goal {𝓁}
+impl-Fdt-a-all_nodes_with_depth-returns-clause-few known =
+    below _ (length known.fields_of-self.structure.now) _
+      (few-deep known.args.self.now known.new.result known.fields_of-self.structure.now)
+          known.ranges-fields_of-self.self-structure-length known.wide_words.address_space
+
+pub path-nodes_at-returns-clause-few {𝓁} : path-nodes_at-returns-clause-few-goal {𝓁}
+path-nodes_at-returns-clause-few known =
+    below _ (length known.fields_of-tree.structure.now) _
+      (few-left known.args.tree.now known.new-2.result known.new.result known.fields_of-tree.structure.now)
+          known.ranges-fields_of-tree.tree-structure-length known.wide_words.address_space
+
+pub node-impl-FdtNode-b-a-properties-returns-clause-few {𝓁} :
+  node-impl-FdtNode-b-a-properties-returns-clause-few-goal {𝓁}
+node-impl-FdtNode-b-a-properties-returns-clause-few known =
+    below _ (length known.fields_of-self.body.now) _
+      (few-properties (length known.fields_of-self.body.now) known.fields_of-self-tree.strings.now
+          known.fields_of-self.body.now) known.ranges-fields_of-self.self-body-length known.wide_words.address_space
+
+pub node-impl-FdtNode-b-a-children-returns-clause-few {𝓁} : node-impl-FdtNode-b-a-children-returns-clause-few-goal {𝓁}
+node-impl-FdtNode-b-a-children-returns-clause-few known =
+    below _ (length known.contents.result.now) _
+      (few-children (length known.contents.result.now) known.args.self known.contents.result.now)
+          known.contents.range-length known.wide_words.address_space
+
+pub standard_nodes-impl-Compatible-a-all-returns-clause-few {𝓁} :
+  standard_nodes-impl-Compatible-a-all-returns-clause-few-goal {𝓁}
+standard_nodes-impl-Compatible-a-all-returns-clause-few known =
+    below _ (length known.fields_of-self.data.now) _
+      (few-listed (length known.fields_of-self.data.now) known.fields_of-self.data.now)
+          known.ranges-fields_of-self.self-data-length known.wide_words.address_space
+
+pub node-impl-FdtNode-b-a-children-returns {𝓁} : node-impl-FdtNode-b-a-children-returns-goal {𝓁}
+node-impl-FdtNode-b-a-children-returns known =
+    ap (λ list. children_in (length list) known.args.self list) known.contents.ensures.value
+    ∙ children-enough known.args.self (length (contents known.fields_of-self.body.now))
+        (length known.fields_of-self.body.now) (contents known.fields_of-self.body.now) omega
+            (contents-shorter known.fields_of-self.body.now)
+    ∙ ap (λ it. children_in (length known.fields_of-self.body.now) it (contents known.fields_of-self.body.now))
+        known.fields_of-self.is
+    ∙ sym (ap children known.fields_of-self.is)
+
+pub impl-Fdt-a-memory_reservations-returns-clause-few {𝓁} : impl-Fdt-a-memory_reservations-returns-clause-few-goal {𝓁}
+impl-Fdt-a-memory_reservations-returns-clause-few known =
+    below _ (length known.fields_of-self.reserved.now) _
+      (few-entries (length known.fields_of-self.reserved.now) known.fields_of-self.reserved.now)
+          known.ranges-fields_of-self.self-reserved-length known.wide_words.address_space
+
+pub impl-Fdt-a-strings-returns-clause-few {𝓁} : impl-Fdt-a-strings-returns-clause-few-goal {𝓁}
+impl-Fdt-a-strings-returns-clause-few known =
+    below _ (length known.fields_of-self.strings.now) _
+      (few-texts (length known.fields_of-self.strings.now) known.fields_of-self.strings.now)
+          known.ranges-fields_of-self.self-strings-length known.wide_words.address_space
+
+pub standard_nodes-impl-CpuIds-a-all-returns-clause-few {𝓁} :
+  standard_nodes-impl-CpuIds-a-all-returns-clause-few-goal {𝓁}
+standard_nodes-impl-CpuIds-a-all-returns-clause-few known =
+    below _ (length known.fields_of-self.rest.now) _
+      (few-numbers (length known.fields_of-self.rest.now) known.fields_of-self.count known.fields_of-self.rest.now)
+          known.ranges-fields_of-self.self-rest-length known.wide_words.address_space
+
+pub standard_nodes-impl-Aliases-b-a-all-returns-clause-few {𝓁} :
+  standard_nodes-impl-Aliases-b-a-all-returns-clause-few-goal {𝓁}
+standard_nodes-impl-Aliases-b-a-all-returns-clause-few known =
+    omega (few-aliases known.properties.result, known.properties.ensures.few)
+
+pub impl-Fdt-a-cpus-returns-clause-few {𝓁} : impl-Fdt-a-cpus-returns-clause-few-goal {𝓁}
+impl-Fdt-a-cpus-returns-clause-few known =
+    elim known.match-find_node.branch [
+      | inl way ↦
+        omega (ap length way.value-is, few-cpus way.in-Some.field-0 way.children.result, way.children.ensures.few)
+      | inr way ↦ omega (ap length way.value-is)
+    ]
+
+pub node-impl-FdtNode-b-a-reg-returns-clause-few {𝓁} : node-impl-FdtNode-b-a-reg-returns-clause-few-goal {𝓁}
+node-impl-FdtNode-b-a-reg-returns-clause-few known =
+    below _ (length known.fields_of-property.value.now) _
+      (few-regions (length known.fields_of-property.value.now) known.parent_cell_sizes-sizes.result.address_cells
+          known.parent_cell_sizes-sizes.result.size_cells known.fields_of-property.value.now)
+            known.ranges-fields_of-property.property-value-length known.wide_words.address_space
+
+pub node-impl-FdtNode-b-a-raw_reg-returns-clause-few {𝓁} : node-impl-FdtNode-b-a-raw_reg-returns-clause-few-goal {𝓁}
+node-impl-FdtNode-b-a-raw_reg-returns-clause-few known =
+    below _ (length known.fields_of-property.value.now) _
+      (few-raw (length known.fields_of-property.value.now) known.parent_cell_sizes-sizes.result.address_cells
+          known.parent_cell_sizes-sizes.result.size_cells known.fields_of-property.value.now)
+            known.ranges-fields_of-property.property-value-length known.wide_words.address_space
+
+pub node-impl-FdtNode-b-a-interrupts-returns-clause-few {𝓁} :
+  node-impl-FdtNode-b-a-interrupts-returns-clause-few-goal {𝓁}
+node-impl-FdtNode-b-a-interrupts-returns-clause-few known =
+    below _ (length known.fields_of-property.value.now) _
+      (few-numbers (length known.fields_of-property.value.now) known.in_ok-count.field-0
+          known.fields_of-property.value.now) known.ranges-fields_of-property.property-value-length
+            known.wide_words.address_space
+
+pub impl-Fdt-a-find_all_nodes-returns-clause-few {𝓁} : impl-Fdt-a-find_all_nodes-returns-clause-few-goal {𝓁}
+impl-Fdt-a-find_all_nodes-returns-clause-few known =
+    known.nodes_at.ensures.few
+
+-- ---- Paths
+
+pub path-is_named-returns {𝓁} : path-is_named-returns-goal {𝓁}
+path-is_named-returns known =
+    elim known.if-len-len.branch [
+      | inl way ↦
+        way.value-is ∙ way.same.ensures.value
+        ∙ sym (is-named-long known.args.part.now known.args.name.now
+            (grind only (known.before-2.ensures.value, known.len.ensures.value, known.len-2.ensures.value,
+                way.if-len-len.is)))
+      | inr way ↦
+        way.value-is ∙ way.same-else-len-len.ensures.value
+        ∙ ap (same known.args.part.now) way.before-else-len-len.ensures.value
+        ∙ sym (is-named-short known.args.part.now known.args.name.now
+            (grind only (known.before-2.ensures.value, known.len.ensures.value, known.len-2.ensures.value,
+                way.if-len-len.is)))
+    ]
+
+pub path-cut-split_at-rest-requires {𝓁} : path-cut-split_at-rest-requires-goal {𝓁}
+path-cut-split_at-rest-requires known =
+    grind only (known.before-first.ensures.value, known.len.ensures.value, before-fits 47 known.args.path.now)
+
+pub path-impl-Iterator-for-NodesAt-b-a-p-next-nodes-init {𝓁} :
+  path-impl-Iterator-for-NodesAt-b-a-p-next-nodes-init-goal {𝓁}
+path-impl-Iterator-for-NodesAt-b-a-p-next-nodes-init known =
+    (sym known.fields_of-self.is, known.invariant_of-self.agrees)
+
+pub path-cut-returns {𝓁} : path-cut-returns-goal {𝓁}
+path-cut-returns known =
+    elim known.if-len-ge1.branch [
+      | inl way ↦
+        subst (IsCut known.args.path.now) (sym way.value-is)
+          (cut-at-slash known.args.path.now known.before-first.result.now known.split_at-rest.result.1.now
+            way.middle-rest.result.now known.before-first.ensures.value rest way.if-len-ge1.is
+            way.middle-rest.ensures.rest)
+      | inr way ↦
+        subst (IsCut known.args.path.now) (sym way.value-is)
+          (cut-at-end known.args.path.now known.before-first.result.now known.split_at-rest.result.1.now
+            known.before-first.ensures.value rest way.if-len-ge1.is)
+    ]
+  where
+    rest : known.split_at-rest.result.1.now ≡ drop (length known.before-first.result.now) known.args.path.now
+    rest = known.split_at-rest.ensures.rest ∙ ap (λ n. drop n known.args.path.now) known.len.ensures.value
+
+pub path-impl-Route-p-visit-overflow_add-matched {𝓁} : path-impl-Route-p-visit-overflow_add-matched-goal {𝓁}
+path-impl-Route-p-visit-overflow_add-matched known =
+    omega (at_bound (split known.fields_of-self.path.now) known.args.depth there, known.invariant_of-self.counts,
+      known.ranges-fields_of-self)
+  where
+    there : get_elem? (split known.fields_of-self.path.now) known.args.depth ≡ Some known.in-Some.field-0.now
+    there = elim known.if-depth-matched.branch [
+      | inl way ↦ sym way.part-part.ensures.value ∙ ap here (sym way.self-part-is ∙ known.in-Some.is)
+      | inr way ↦
+        ap (get_elem? (split known.fields_of-self.path.now)) (known.if-depth-matched-2.is ∙ way.self-matched-is)
+        ∙ sym known.invariant_of-self.has_part ∙ ap here (sym way.self-part-is ∙ known.in-Some.is)
+    ]
+
+pub path-impl-Iterator-for-NodesAt-b-a-p-next-overflow_sub-depth {𝓁} :
+  path-impl-Iterator-for-NodesAt-b-a-p-next-overflow_sub-depth-goal {𝓁}
+path-impl-Iterator-for-NodesAt-b-a-p-next-overflow_sub-depth known =
+    subst (λ n. 1 ≤ n) (sym known.len.ensures.value)
+      (some-after known.in-Some.field-0.0 known.in-Some.field-0.1 known.nodes.self-route
+        (subst (λ it. IsStep known.fields_of-self.tree.now known.nodes.self-rest.now known.nodes.self-within it
+            known.borrow-step.new) known.in-Some.is known.step.ensures.value)
+        known.nodes.invariant.1)
+
+pub path-impl-Iterator-for-NodesAt-b-a-p-next-invariant_of-self {𝓁} :
+  path-impl-Iterator-for-NodesAt-b-a-p-next-invariant_of-self-goal {𝓁}
+path-impl-Iterator-for-NodesAt-b-a-p-next-invariant_of-self known =
+    record { agrees = subst (λ it. Agrees it known.in-Some.field-0.1.now known.borrow-step.new)
+      (sym known.visit.ensures.route)
+      (agrees-after known.in-Some.field-0.0 known.in-Some.field-0.1 known.nodes.self-route
+      (subst (λ it. IsStep known.fields_of-self.tree.now known.nodes.self-rest.now known.nodes.self-within it
+          known.borrow-step.new) known.in-Some.is known.step.ensures.value)
+      known.nodes.invariant.1
+      known.depth.result known.as_bytes.result.now
+      (known.depth.is ∙ ap (λ n. n - 1) known.len.ensures.value)
+      (known.as_bytes.ensures.same ∙ sym (ap (λ it. it.name) known.fields_of-node.is))) }
+
+pub path-impl-Iterator-for-NodesAt-b-a-p-next-nodes-smaller {𝓁} :
+  path-impl-Iterator-for-NodesAt-b-a-p-next-nodes-smaller-goal {𝓁}
+path-impl-Iterator-for-NodesAt-b-a-p-next-nodes-smaller known =
+    one-less known.in-Some.field-0.0 known.in-Some.field-0.1 known.nodes.self-route
+      (subst (λ it. IsStep known.fields_of-self.tree.now known.nodes.self-rest.now known.nodes.self-within it
+          known.borrow-step.new) known.in-Some.is known.step.ensures.value)
+      known.nodes.invariant.1
+
+pub path-impl-Iterator-for-NodesAt-b-a-p-next-returns-then-visit {𝓁} :
+  path-impl-Iterator-for-NodesAt-b-a-p-next-returns-then-visit-goal {𝓁}
+path-impl-Iterator-for-NodesAt-b-a-p-next-returns-then-visit known =
+    let more : List Node =
+      Left known.fields_of-self.tree.now known.nodes.self-route known.borrow-step.new known.in-Some.field-0.1.now in
+    let same_parts : Left known.fields_of-self.tree.now known.borrow-visit.new known.borrow-step.new
+          known.in-Some.field-0.1.now ≡ more =
+      ap (λ it. Left known.fields_of-self.tree.now it known.borrow-step.new known.in-Some.field-0.1.now)
+        known.visit.ensures.route in
+    let is : known.args.self.old ≡ known.in-Some.field-0.0 ∷ more =
+      sym known.nodes.invariant.0 ∙ (found-or-not known.in-Some.field-0.0 known.in-Some.field-0.1 known.nodes.self-route
+      (subst (λ it. IsStep known.fields_of-self.tree.now known.nodes.self-rest.now known.nodes.self-within it
+          known.borrow-step.new) known.in-Some.is known.step.ensures.value)
+      known.nodes.invariant.1
+      known.depth.result known.as_bytes.result.now
+      (known.depth.is ∙ ap (λ n. n - 1) known.len.ensures.value)
+      (known.as_bytes.ensures.same ∙ sym (ap (λ it. it.name) known.fields_of-node.is)))
+      ∙ ap (λ test. cond test (known.in-Some.field-0.0 ∷ more) more)
+          (sym known.visit.ensures.found ∙ known.if-visit.is) in
+    grind_qf only (is, same_parts, known.end-self)
+
+pub path-impl-Iterator-for-NodesAt-b-a-p-next-nodes-preserved {𝓁} :
+  path-impl-Iterator-for-NodesAt-b-a-p-next-nodes-preserved-goal {𝓁}
+path-impl-Iterator-for-NodesAt-b-a-p-next-nodes-preserved known =
+    let more : List Node =
+      Left known.fields_of-self.tree.now known.nodes.self-route known.borrow-step.new known.in-Some.field-0.1.now in
+    ( ap (λ it. Left known.fields_of-self.tree.now it known.borrow-step.new known.in-Some.field-0.1.now)
+        known.visit.ensures.route
+      ∙ sym (ap (λ test. cond test (known.in-Some.field-0.0 ∷ more) more)
+          (sym known.visit.ensures.found ∙ known.if-visit.is))
+      ∙ sym (found-or-not known.in-Some.field-0.0 known.in-Some.field-0.1 known.nodes.self-route
+      (subst (λ it. IsStep known.fields_of-self.tree.now known.nodes.self-rest.now known.nodes.self-within it
+          known.borrow-step.new) known.in-Some.is known.step.ensures.value)
+      known.nodes.invariant.1
+      known.depth.result known.as_bytes.result.now
+      (known.depth.is ∙ ap (λ n. n - 1) known.len.ensures.value)
+      (known.as_bytes.ensures.same ∙ sym (ap (λ it. it.name) known.fields_of-node.is)))
+      ∙ known.nodes.invariant.0
+    , subst (λ it. Agrees it known.in-Some.field-0.1.now known.borrow-step.new) (sym known.visit.ensures.route)
+      (agrees-after known.in-Some.field-0.0 known.in-Some.field-0.1 known.nodes.self-route
+      (subst (λ it. IsStep known.fields_of-self.tree.now known.nodes.self-rest.now known.nodes.self-within it
+          known.borrow-step.new) known.in-Some.is known.step.ensures.value)
+      known.nodes.invariant.1
+      known.depth.result known.as_bytes.result.now
+      (known.depth.is ∙ ap (λ n. n - 1) known.len.ensures.value)
+      (known.as_bytes.ensures.same ∙ sym (ap (λ it. it.name) known.fields_of-node.is)))
+    )
+
+pub path-impl-Iterator-for-NodesAt-b-a-p-next-invariant_of-self-2 {𝓁} :
+  path-impl-Iterator-for-NodesAt-b-a-p-next-invariant_of-self-2-goal {𝓁}
+path-impl-Iterator-for-NodesAt-b-a-p-next-invariant_of-self-2 known =
+    record { agrees = λ some. absurd (omega some) }
+
+pub path-impl-Iterator-for-NodesAt-b-a-p-next-returns {𝓁} : path-impl-Iterator-for-NodesAt-b-a-p-next-returns-goal {𝓁}
+path-impl-Iterator-for-NodesAt-b-a-p-next-returns known =
+    let is : known.args.self.old ≡ [] =
+      sym known.nodes.invariant.0
+      ∙ nothing-left known.fields_of-self.tree.now known.nodes.self-rest.now known.nodes.self-within
+          known.nodes.self-route
+          known.borrow-step.new
+          (subst (λ it. IsStep known.fields_of-self.tree.now known.nodes.self-rest.now known.nodes.self-within it
+              known.borrow-step.new) known.in-None.is known.step.ensures.value) in
+    grind_qf only (is, known.end-self)
+
+-- ---- Aliases
+
+pub impl-Fdt-a-find-returns {𝓁} : impl-Fdt-a-find-returns-goal {𝓁}
+impl-Fdt-a-find-returns known =
+    elim known.match-node_at.branch [
+      | inl way ↦ grind_qf
+      | inr way ↦
+        grind_qf
+          (node-at-tree known.args.self.now (bytes "/aliases") way.in_ok-aliases.field-0
+            (sym way.aliases.ensures.value ∙ way.in_ok-aliases.is))
+    ]

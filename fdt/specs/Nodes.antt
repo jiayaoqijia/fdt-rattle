@@ -1,0 +1,314 @@
+-- Copyright 2026 The fdt-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The nodes of a tree and their properties, from section 5.4.2 of the Devicetree Specification. Each list ends at the
+-- first fault, and `is_whole` says that there is none.
+
+from Prim.Native.Nat use suc, zero
+from Rattle.fdt.specs.Blocks use Tree, begin_node, end, end_node, ends_reserved, nop, prop, string_at, token
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, take, true, ℕ, ◌&&◌, ◌+◌, ◌++◌, ◌-◌, ◌∷◌, ◌||◌
+from native.List use get_elem?
+from std.List use map
+
+-- ---- Properties, which come before the nodes that are in a node
+
+pub record Property : Type 0 where
+  pub name : List ℕ
+  pub value : List ℕ
+
+abbrev pub properties_in : (fuel : ℕ) (strings bytes : List ℕ) → List Property
+properties_in zero _ _ = []
+properties_in (suc fuel) strings bytes =
+    elim (token bytes) [
+      None ↦ []
+    | Some it ↦
+        elim it.0 [
+          nop ↦ properties_in fuel strings it.1
+        | prop value offset ↦
+            elim (string_at strings offset) [
+              None ↦ []
+            | Some name ↦ record { name = name; value = value } ∷ properties_in fuel strings it.1
+            ]
+        | begin_node _ ↦ []
+        | end_node ↦ []
+        | end ↦ []
+        ]
+    ]
+
+-- What is after them
+abbrev pub past_properties : (fuel : ℕ) → List ℕ → List ℕ
+past_properties zero bytes = bytes
+past_properties (suc fuel) bytes =
+    elim (token bytes) [
+      None ↦ bytes
+    | Some it ↦
+        elim it.0 [
+          nop ↦ past_properties fuel it.1
+        | prop _ _ ↦ past_properties fuel it.1
+        | begin_node _ ↦ bytes
+        | end_node ↦ bytes
+        | end ↦ bytes
+        ]
+    ]
+
+abbrev pub contents : List ℕ → List ℕ
+contents body = past_properties (length body) body
+
+-- ---- Nodes
+
+-- A node of a tree. Its body is all that comes after its name in the structure block, and `parent` is the body of the
+-- node that it is in.
+pub record Node : Type 0 where
+  pub tree : Tree
+  pub name : List ℕ
+  pub body : List ℕ
+  pub parent : Option (List ℕ)
+
+abbrev pub properties : Node → List Property
+properties node = properties_in (length node.body) node.tree.strings node.body
+
+-- A node, and those that it is in, from the root down. So its depth is their number.
+pub record Place : Type 0 where
+  pub within : List Node
+  pub node : Node
+
+abbrev pub without_last : {A : Type 0} → List A → List A
+without_last list = take (length list - 1) list
+
+abbrev pub parent_of : (within : List Node) → Option (List ℕ)
+parent_of within = elim (get_elem? within (length within - 1)) [ None ↦ None | Some it ↦ Some it.body ]
+
+-- The nodes that begin in these bytes, depth first, where the nodes `within` have begun and not ended. It is over when
+-- the last of them ends.
+abbrev pub walk : (fuel : ℕ) → Tree → (within : List Node) → List ℕ → List Place
+walk zero _ _ _ = []
+walk (suc fuel) tree within bytes =
+    elim (token bytes) [
+      None ↦ []
+    | Some it ↦
+        elim it.0 [
+          nop ↦ walk fuel tree within it.1
+        | begin_node name ↦
+            let node : Node = record { tree = tree; name = name; body = it.1; parent = parent_of within } in
+            record { within = within; node = node } ∷ walk fuel tree (within ++ [ node ]) (contents it.1)
+        | end_node ↦ cond (leb (length within) 1) [] (walk fuel tree (without_last within) it.1)
+        | prop _ _ ↦ []
+        | end ↦ []
+        ]
+    ]
+
+abbrev pub places : Tree → List Place
+places tree = walk (length tree.structure) tree [] tree.structure
+
+-- What is after a node, from bytes that are in it, and there within `inner` more nodes
+abbrev pub past_node : (fuel inner : ℕ) → List ℕ → Option (List ℕ)
+past_node zero _ _ = None
+past_node (suc fuel) inner bytes =
+    elim (token bytes) [
+      None ↦ None
+    | Some it ↦
+        elim it.0 [
+          nop ↦ past_node fuel inner it.1
+        | begin_node _ ↦ past_node fuel (suc inner) (contents it.1)
+        | end_node ↦ elim inner [ zero ↦ Some it.1 | suc less ↦ past_node fuel less it.1 ]
+        | prop _ _ ↦ None
+        | end ↦ None
+        ]
+    ]
+
+-- The nodes that are in a node, and not in another one in it
+abbrev pub children_in : (fuel : ℕ) → Node → List ℕ → List Node
+children_in zero _ _ = []
+children_in (suc fuel) node bytes =
+    elim (token bytes) [
+      None ↦ []
+    | Some it ↦
+        elim it.0 [
+          nop ↦ children_in fuel node it.1
+        | begin_node name ↦
+            record { tree = node.tree; name = name; body = it.1; parent = Some node.body }
+            ∷ elim (past_node (length it.1) 0 (contents it.1)) [ None ↦ [] | Some rest ↦ children_in fuel node rest ]
+        | end_node ↦ []
+        | prop _ _ ↦ []
+        | end ↦ []
+        ]
+    ]
+
+abbrev pub children : Node → List Node
+children node = children_in (length node.body) node (contents node.body)
+
+-- ---- The whole tree
+
+-- All properties of a node can be read, and these are the bytes after them.
+abbrev pub sound_properties : (fuel : ℕ) (strings bytes : List ℕ) → Option (List ℕ)
+sound_properties zero _ _ = None
+sound_properties (suc fuel) strings bytes =
+    elim (token bytes) [
+      None ↦ None
+    | Some it ↦
+        elim it.0 [
+          nop ↦ sound_properties fuel strings it.1
+        | prop _ offset ↦
+            elim (string_at strings offset) [ None ↦ None | Some _ ↦ sound_properties fuel strings it.1 ]
+        | begin_node _ ↦ Some bytes
+        | end_node ↦ Some bytes
+        | end ↦ Some bytes
+        ]
+    ]
+
+-- The end token comes next, and is the last thing in the block.
+abbrev pub is_end : (fuel : ℕ) → List ℕ → Bool
+is_end zero _ = false
+is_end (suc fuel) bytes =
+    elim (token bytes) [
+      None ↦ false
+    | Some it ↦
+        elim it.0 [
+          nop ↦ is_end fuel it.1
+        | end ↦ eqb (length it.1) 0
+        | begin_node _ ↦ false
+        | end_node ↦ false
+        | prop _ _ ↦ false
+        ]
+    ]
+
+-- Within a node, and within `inner` more in it: all goes on well up to the end of the block.
+abbrev pub closes : (fuel inner : ℕ) (strings bytes : List ℕ) → Bool
+closes zero _ _ _ = false
+closes (suc fuel) inner strings bytes =
+    elim (token bytes) [
+      None ↦ false
+    | Some it ↦
+        elim it.0 [
+          nop ↦ closes fuel inner strings it.1
+        | begin_node _ ↦
+            elim (sound_properties (length it.1) strings it.1) [
+              None ↦ false
+            | Some rest ↦ closes fuel (suc inner) strings rest
+            ]
+        | end_node ↦
+            elim inner [ zero ↦ is_end (length it.1) it.1 | suc less ↦ closes fuel less strings it.1 ]
+        | prop _ _ ↦ false
+        | end ↦ false
+        ]
+    ]
+
+-- One node with all others in it
+abbrev pub has_root : (fuel : ℕ) (strings bytes : List ℕ) → Bool
+has_root zero _ _ = false
+has_root (suc fuel) strings bytes =
+    elim (token bytes) [
+      None ↦ false
+    | Some it ↦
+        elim it.0 [
+          nop ↦ has_root fuel strings it.1
+        | begin_node _ ↦
+            elim (sound_properties (length it.1) strings it.1) [
+              None ↦ false
+            | Some rest ↦ closes (length rest) 0 strings rest
+            ]
+        | end_node ↦ false
+        | prop _ _ ↦ false
+        | end ↦ false
+        ]
+    ]
+
+-- Both blocks are as the specification says, up to their end tokens.
+abbrev pub is_whole : Tree → Bool
+is_whole tree =
+    ends_reserved (length tree.reserved) tree.reserved
+    && has_root (length tree.structure) tree.strings tree.structure
+
+-- ---- Names and paths (2.2)
+
+abbrev pub same : (one other : List ℕ) → Bool
+same [] [] = true
+same (x ∷ one) (y ∷ other) = eqb x y && same one other
+same [] (_ ∷ _) = false
+same (_ ∷ _) [] = false
+
+-- What is before the first of these bytes, or everything
+abbrev pub before : (byte : ℕ) → List ℕ → List ℕ
+before _ [] = []
+before byte (x ∷ rest) = cond (eqb x byte) [] (x ∷ before byte rest)
+
+abbrev pub has : (byte : ℕ) → List ℕ → Bool
+has _ [] = false
+has byte (x ∷ rest) = eqb x byte || has byte rest
+
+-- A name is `node-name@unit-address`, and the part of a path may leave out the address. An `@` is 64.
+abbrev pub is_named : (part name : List ℕ) → Bool
+is_named part name = cond (has 64 part) (same part name) (same part (before 64 name))
+
+abbrev pub put_first : ℕ → List (List ℕ) → List (List ℕ)
+put_first x [] = [ [ x ] ]
+put_first x (part ∷ parts) = (x ∷ part) ∷ parts
+
+-- What is between the slashes, which are 47
+abbrev pub split : List ℕ → List (List ℕ)
+split [] = [ [] ]
+split (x ∷ rest) = cond (eqb x 47) ([] ∷ split rest) (put_first x (split rest))
+
+-- A slash at the end says nothing. So `/` is the root, whose name is empty, and so is the empty path.
+abbrev pub without_slash : List ℕ → List ℕ
+without_slash path =
+    elim (get_elem? path (length path - 1)) [ None ↦ path | Some x ↦ cond (eqb x 47) (without_last path) path ]
+
+abbrev pub parts : (path : List ℕ) → List (List ℕ)
+parts path = split (without_slash path)
+
+-- Each part names one node on the way from the root.
+abbrev pub all_named : (parts names : List (List ℕ)) → Bool
+all_named [] [] = true
+all_named (part ∷ parts) (name ∷ names) = is_named part name && all_named parts names
+all_named [] (_ ∷ _) = false
+all_named (_ ∷ _) [] = false
+
+abbrev pub names : List Node → List (List ℕ)
+names = map (λ it. it.name)
+
+abbrev pub is_reached : (parts : List (List ℕ)) → Place → Bool
+is_reached parts place = all_named parts (names (place.within ++ [ place.node ]))
+
+-- Those that pass, in order
+abbrev pub those : {A : Type 0} → (A → Bool) → List A → List A
+those _ [] = []
+those test (x ∷ rest) = cond (test x) (x ∷ those test rest) (those test rest)
+
+abbrev pub first_of : {A : Type 0} → (A → Bool) → List A → Option A
+first_of _ [] = None
+first_of test (x ∷ rest) = cond (test x) (Some x) (first_of test rest)
+
+abbrev pub nodes_of : List Place → List Node
+nodes_of = map (λ it. it.node)
+
+-- All nodes with this path, and the first of them
+abbrev pub nodes_at : Tree → (path : List ℕ) → List Node
+nodes_at tree path = nodes_of (those (is_reached (parts path)) (places tree))
+
+abbrev pub first : {A : Type 0} → List A → Option A
+first [] = None
+first (x ∷ _) = Some x
+
+abbrev pub node_at : Tree → (path : List ℕ) → Option Node
+node_at tree path = first (nodes_at tree path)
+
+-- The first property with this name
+abbrev pub property : Node → (name : List ℕ) → Option Property
+property node name = first_of (λ it. same it.name name) (properties node)
+
+-- ---- All nodes
+
+-- The root's name is empty, and the list of all nodes calls it `/`.
+abbrev pub shown : Node → Node
+shown node = record node { name = cond (eqb (length node.name) 0) [ 47 ] node.name }
+
+abbrev pub all_nodes : Tree → List Node
+all_nodes tree = map shown (nodes_of (places tree))
+
+abbrev pub with_depth : Place → ℕ × Node
+with_depth place = (length place.within, shown place.node)
+
+abbrev pub all_with_depth : Tree → List (ℕ × Node)
+all_with_depth tree = map with_depth (places tree)

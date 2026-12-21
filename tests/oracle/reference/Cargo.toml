@@ -1,0 +1,7 @@
+# A plain reader with the interface of fdt-rattle, written from the Devicetree Specification for the tests.
+[package]
+name = "reference"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false

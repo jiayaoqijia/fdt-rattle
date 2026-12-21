@@ -1,0 +1,632 @@
+-- Copyright 2026 The fdt-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A tree that was written is read back.
+
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Text.Str use is_utf8
+from Rattle.fdt.specs.Blocks use
+    Token, Tree, before_zero, begin_node, block_fits, blocks_fit, end, end_node, ends_reserved, entries, entry,
+    is_last, last_comp_version, magic, number, off_dt_strings, off_dt_struct, off_mem_rsvmap, padded, prop, read,
+    size_dt_strings, size_dt_struct, slice, string_at, text_at, token, token_of, totalsize, tree, version
+from Rattle.fdt.specs.Laws.Fuel use enough
+from Rattle.fdt.specs.Laws.Tokens use
+    closes-step, contents-step, end-step, next-closes, next-contents, next-end, next-properties, next-root,
+    next-sound, next-walk, nodes-step, properties-step, root-step, sound-step
+from Rattle.fdt.specs.Nodes use
+    Node, Property, closes, contents, has, has_root, is_end, parent_of, places, properties_in, sound_properties,
+    walk
+from Rattle.fdt.specs.Views use here
+from Rattle.fdt.specs.Writing use
+    AreEntries, AreProperties, CanBeWritten, Forest, IsForest, IsText, Source, after_forest, after_name,
+    after_names, branch, leaf, listed, put_cell, put_double, put_entries, put_forest, put_names, put_padded,
+    put_properties, put_strings, reserved_size, seen, strings_of, structure_of, total_of, written
+from RattleGenerated.Prelude use
+    Bool, List, None, Ok, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, refl, take, true, ℕ, ◌%◌,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.List use length-append, lengths, replicate
+from std.List use append-nil, append_assoc, map
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- Lists
+
+pub drop-front : {A : Type 0} (front rest : List A) (n : ℕ) → n ≡ length front → drop n (front ++ rest) ≡ rest
+drop-front [] _ zero _ = refl
+drop-front [] _ (suc _) is = absurd (omega is)
+drop-front (_ ∷ _) _ zero is = absurd (omega is)
+drop-front (_ ∷ front) rest (suc n) is = drop-front front rest n (omega is)
+
+pub take-front : {A : Type 0} (front rest : List A) (n : ℕ) → n ≡ length front → take n (front ++ rest) ≡ front
+take-front [] _ zero _ = refl
+take-front [] _ (suc _) is = absurd (omega is)
+take-front (_ ∷ _) _ zero is = absurd (omega is)
+take-front (x ∷ front) rest (suc n) is = ap (λ more. x ∷ more) (take-front front rest n (omega is))
+
+drop-nil : {A : Type 0} (n : ℕ) → drop {A = A} n [] ≡ []
+drop-nil zero = refl
+drop-nil (suc _) = refl
+
+pub drop-more : {A : Type 0} (list : List A) (a b : ℕ) → drop b (drop a list) ≡ drop (a + b) list
+drop-more list zero b = ap (λ n. drop n list) {x = b} omega
+drop-more {A} [] (suc a) b = drop-nil {A = A} b ∙ sym (drop-nil {A = A} (suc a + b))
+drop-more (x ∷ rest) (suc a) b = drop-more rest a b ∙ ap (λ n. drop n (x ∷ rest)) {x = suc (a + b)} omega
+
+-- ---- Numbers
+
+abbrev pair : ℕ → List ℕ → Option (ℕ × List ℕ)
+pair n rest = Some (n, rest)
+
+abbrev next : Token → List ℕ → Option (Token × List ℕ)
+next it rest = Some (it, rest)
+
+number-cell : (n : ℕ) → n < 4294967296 → number [ n / 16777216, n / 65536 % 256, n / 256 % 256, n % 256 ] ≡ n
+number-cell n small = omega small
+
+number-double : (high low : ℕ) → high < 4294967296 → low < 4294967296
+    → number
+        [ high / 16777216, high / 65536 % 256, high / 256 % 256, high % 256
+        , low / 16777216, low / 65536 % 256, low / 256 % 256, low % 256
+        ]
+      ≡ high * 4294967296 + low
+number-double high low one other = omega (one, other)
+
+pub read-cell : (n : ℕ) (rest : List ℕ) → n < 4294967296 → read 4 (put_cell n rest) ≡ Some (n, rest)
+read-cell n rest small =
+    ap (λ test. cond {A = Option (ℕ × List ℕ)} test
+        (Some (number [ n / 16777216, n / 65536 % 256, n / 256 % 256, n % 256 ], rest)) None) enough
+    ∙ ap (λ it. pair it rest) (number-cell n small)
+  where
+    enough : leb 4 (length (put_cell n rest)) ≡ true
+    enough = grind
+
+pub read-double : (n : ℕ) (rest : List ℕ) → n < 18446744073709551616 → read 8 (put_double n rest) ≡ Some (n, rest)
+read-double n rest small =
+    ap (λ test. cond {A = Option (ℕ × List ℕ)} test
+        (Some (number (take 8 (put_double n rest)), rest)) None) enough
+    ∙ ap (λ it. pair it rest)
+        (number-double (n / 4294967296) (n % 4294967296) (omega small) omega ∙ omega)
+  where
+    enough : leb 8 (length (put_double n rest)) ≡ true
+    enough = grind
+
+-- ---- Texts and padding
+
+pub before-written : (text more : List ℕ) → has 0 text ≡ false → before_zero (text ++ 0 ∷ more) ≡ Some text
+before-written [] _ _ = refl
+before-written (x ∷ text) more none = go (eqb x 0) none (before-written text more)
+  where
+    go : (test : Bool) → test || has 0 text ≡ false
+        → (has 0 text ≡ false → before_zero (text ++ 0 ∷ more) ≡ Some text)
+        → cond test (Some [])
+            (elim (before_zero (text ++ 0 ∷ more)) [ None ↦ None | Some front ↦ Some (x ∷ front) ])
+          ≡ Some (x ∷ text)
+    go true is _ = absurd (grind only is)
+    go false is known = ap (λ it. elim it [ None ↦ None | Some front ↦ Some (x ∷ front) ]) (known is)
+
+pub text-written : (text more : List ℕ) → IsText text → text_at (text ++ 0 ∷ more) ≡ Some text
+unfolding text_at
+text-written text more is =
+    ap (λ it. elim it [ None ↦ None | Some front ↦ cond (is_utf8 front) (Some front) None ])
+      (before-written text more is.0)
+    ∙ ap (λ test. cond test (Some text) None) is.1
+
+pub drop-padded : (list rest : List ℕ) (n : ℕ) → n ≡ length list → drop (padded n) (put_padded list rest) ≡ rest
+drop-padded list rest n is =
+    drop-front (list ++ replicate (padded (length list) - length list) 0) rest (padded n) size
+  where
+    size : padded n ≡ length (list ++ replicate (padded (length list) - length list) 0)
+    size = grind (lengths, is)
+
+-- ---- Tokens
+
+token-cell : (kind : ℕ) (rest : List ℕ) → kind < 4294967296 → token (put_cell kind rest) ≡ token_of kind rest
+unfolding token
+token-cell kind rest small =
+    ap (λ it. elim it [ None ↦ None | Some it ↦ token_of it.0 it.1 ]) (read-cell kind rest small)
+
+pub token-begin : (name rest : List ℕ) → IsText name
+    → token (put_cell 1 (put_padded (name ++ [ 0 ]) rest)) ≡ Some (begin_node name, rest)
+token-begin name rest is =
+    token-cell 1 (put_padded (name ++ [ 0 ]) rest) omega
+    ∙ ap (λ it. elim it [
+          None ↦ None
+        | Some front ↦ next (begin_node front) (drop (padded (length front + 1)) (put_padded (name ++ [ 0 ]) rest))
+        ])
+        (ap (λ text. text_at (text ++ rest)) (append_assoc name [ 0 ] zeros)
+          ∙ ap text_at (append_assoc name (0 ∷ zeros) rest) ∙ text-written name (zeros ++ rest) is)
+    ∙ ap (λ it. next (begin_node name) it)
+        (drop-padded (name ++ [ 0 ]) rest (length name + 1) (grind (lengths)))
+  where
+    zeros : List ℕ
+    zeros = replicate (padded (length (name ++ [ 0 ])) - length (name ++ [ 0 ])) 0
+
+pub token-prop : (value : List ℕ) (offset : ℕ) (rest : List ℕ) → length value < 4294967296 → offset < 4294967296
+    → token (put_cell 3 (put_cell (length value) (put_cell offset (put_padded value rest))))
+      ≡ Some (prop value offset, rest)
+token-prop value offset rest one other =
+    token-cell 3 (put_cell (length value) (put_cell offset (put_padded value rest))) omega
+    ∙ ap (λ it. elim it [ None ↦ None | Some size ↦ then_offset size ])
+        (read-cell (length value) (put_cell offset (put_padded value rest)) one)
+    ∙ ap (λ it. elim it [ None ↦ None | Some place ↦ then_value (length value) place ])
+        (read-cell offset (put_padded value rest) other)
+    ∙ ap (λ test. cond {A = Option (Token × List ℕ)} test
+          (Some (prop (take (length value) (put_padded value rest)) offset, drop (padded (length value))
+              (put_padded value rest)))
+          None) enough
+    ∙ ap (λ it. next (prop it offset) (drop (padded (length value)) (put_padded value rest)))
+        (ap (take (length value)) (append_assoc value (replicate (padded (length value) - length value) 0) rest)
+          ∙ take-front value (replicate (padded (length value) - length value) 0 ++ rest) (length value) refl)
+    ∙ ap (λ it. next (prop value offset) it) (drop-padded value rest (length value) refl)
+  where
+    then_value : ℕ → ℕ × List ℕ → Option (Token × List ℕ)
+    then_value size place =
+        cond (leb size (length place.1)) (Some (prop (take size place.1) place.0, drop (padded size) place.1)) None
+    then_offset : ℕ × List ℕ → Option (Token × List ℕ)
+    then_offset size = elim (read 4 size.1) [ None ↦ None | Some place ↦ then_value size.0 place ]
+    enough : leb (length value) (length (put_padded value rest)) ≡ true
+    enough = grind (lengths)
+
+pub token-over : (rest : List ℕ) → token (put_cell 2 rest) ≡ Some (end_node, rest)
+token-over rest = token-cell 2 rest omega
+
+pub token-last : (rest : List ℕ) → token (put_cell 9 rest) ≡ Some (end, rest)
+token-last rest = token-cell 9 rest omega
+
+-- ---- Offsets into the strings block
+
+names-grow : (offset : ℕ) (all : List Property) → offset ≤ after_names offset all
+names-grow _ [] = omega
+names-grow offset (it ∷ all) = omega (names-grow (after_name offset it) all)
+
+forest-grows : (offset : ℕ) (forest : Forest) → offset ≤ after_forest offset forest
+forest-grows _ leaf = omega
+forest-grows offset (branch _ all inside next) =
+    omega
+      ( names-grow offset all, forest-grows (after_names offset all) inside
+      , forest-grows (after_forest (after_names offset all) inside) next
+      )
+
+name-skipped : (strings back : List ℕ) (offset : ℕ) (it : Property) → drop offset strings ≡ it.name ++ 0 ∷ back
+    → drop (after_name offset it) strings ≡ back
+name-skipped strings back offset it is =
+    sym (drop-more strings offset (length it.name + 1))
+    ∙ ap (drop (length it.name + 1)) (is ∙ sym (append_assoc it.name [ 0 ] back))
+    ∙ drop-front (it.name ++ [ 0 ]) back (length it.name + 1) (grind (lengths))
+
+names-skipped : (strings back : List ℕ) (offset : ℕ) (all : List Property) → drop offset strings ≡ put_names all back
+    → drop (after_names offset all) strings ≡ back
+names-skipped _ _ _ [] is = is
+names-skipped strings back offset (it ∷ all) is =
+    names-skipped strings back (after_name offset it) all (name-skipped strings (put_names all back) offset it is)
+
+forest-skipped : (strings back : List ℕ) (offset : ℕ) (forest : Forest)
+    → drop offset strings ≡ put_strings forest back → drop (after_forest offset forest) strings ≡ back
+forest-skipped _ _ _ leaf is = is
+forest-skipped strings back offset (branch _ all inside next) is =
+    forest-skipped strings back (after_forest (after_names offset all) inside) next
+      (forest-skipped strings (put_strings next back) (after_names offset all) inside
+        (names-skipped strings (put_strings inside (put_strings next back)) offset all is))
+
+-- ---- Properties
+
+-- What the walks through properties do where there are none
+abbrev pub Stops : (strings list : List ℕ) → Type 0
+Stops strings list =
+    (contents list ≡ list) × (properties_in (length list) strings list ≡ [])
+    × (sound_properties (length list) strings list ≡ Some list)
+
+stops-begin : (strings list name rest : List ℕ) → token list ≡ Some (begin_node name, rest) → Stops strings list
+stops-begin strings list _ _ is =
+    ( contents-step list ∙ ap (next-contents (λ _. contents) tt list) is
+    , properties-step strings list
+      ∙ ap (next-properties (λ s more. properties_in (length more) s more) strings list) is
+    , sound-step strings list ∙ ap (next-sound (λ s more. sound_properties (length more) s more) strings list) is
+    )
+
+stops-end : (strings list rest : List ℕ) → token list ≡ Some (end_node, rest) → Stops strings list
+stops-end strings list _ is =
+    ( contents-step list ∙ ap (next-contents (λ _. contents) tt list) is
+    , properties-step strings list
+      ∙ ap (next-properties (λ s more. properties_in (length more) s more) strings list) is
+    , sound-step strings list ∙ ap (next-sound (λ s more. sound_properties (length more) s more) strings list) is
+    )
+
+stops-forest : (strings : List ℕ) (offset : ℕ) (forest : Forest) (rest : List ℕ) → IsForest forest
+    → Stops strings (put_forest offset forest (put_cell 2 rest))
+stops-forest strings _ leaf rest _ = stops-end strings (put_cell 2 rest) rest (token-over rest)
+stops-forest strings _ (branch name _ _ _) _ good = stops-begin strings _ name _ (token-begin name _ good.0)
+
+string-written : (strings more : List ℕ) (offset : ℕ) (text : List ℕ) → IsText text
+    → drop offset strings ≡ text ++ 0 ∷ more → string_at strings offset ≡ Some text
+unfolding string_at
+string-written _ more _ text good is = ap text_at is ∙ text-written text more good
+
+properties-written : (strings back rest : List ℕ) (offset : ℕ) (all : List Property) → AreProperties all
+    → after_names offset all < 4294967296 → drop offset strings ≡ put_names all back → Stops strings rest
+    → (contents (put_properties offset all rest) ≡ rest)
+      × (properties_in (length (put_properties offset all rest)) strings (put_properties offset all rest) ≡ all)
+      × (sound_properties (length (put_properties offset all rest)) strings (put_properties offset all rest) ≡ Some
+        rest)
+properties-written _ _ _ _ [] _ _ _ stops = stops
+properties-written strings back rest offset (it ∷ all) good small is stops =
+    let known : (contents later ≡ rest) × (properties_in (length later) strings later ≡ all)
+          × (sound_properties (length later) strings later ≡ Some rest) =
+          properties-written strings back rest (after_name offset it) all good.2 small
+            (name-skipped strings (put_names all back) offset it is) stops in
+    ( contents-step list ∙ ap (next-contents (λ _. contents) tt list) is_next ∙ known.0
+    , properties-step strings list
+      ∙ ap (next-properties (λ s more. properties_in (length more) s more) strings list) is_next
+      ∙ ap (λ found. elim found [
+            None ↦ []
+          | Some name ↦ record { name = name; value = it.value } ∷ properties_in (length later) strings later
+          ]) there
+      ∙ ap (λ more. it ∷ more) known.1
+    , sound-step strings list ∙ ap (next-sound (λ s more. sound_properties (length more) s more) strings list) is_next
+      ∙ ap (λ found. elim found [ None ↦ None | Some _ ↦ sound_properties (length later) strings later ]) there
+      ∙ known.2
+    )
+  where
+    later : List ℕ
+    later = put_properties (after_name offset it) all rest
+    list : List ℕ
+    list = put_properties offset (it ∷ all) rest
+    is_next : token list ≡ Some (prop it.value offset, later)
+    is_next = token-prop it.value offset later good.1 (omega (small, names-grow (after_name offset it) all))
+    there : string_at strings offset ≡ Some it.name
+    there = string-written strings (put_names all back) offset it.name good.0 is
+
+-- ---- Nodes
+
+abbrev pub Before : (strings : List ℕ) (offset : ℕ) (forest : Forest) (back : List ℕ) → Type 0
+Before strings offset forest back =
+    IsForest forest × (after_forest offset forest < 4294967296) × (drop offset strings ≡ put_strings forest back)
+
+-- A node with others beside it, taken apart
+mod _ (strings back : List ℕ) (offset : ℕ) (name : List ℕ) (all : List Property) (inside others : Forest)
+    (rest : List ℕ) (fits : Before strings offset (branch name all inside others) back) where
+
+  abbrev behind : List ℕ
+  behind = put_forest (after_forest (after_names offset all) inside) others rest
+
+  abbrev inner_part : List ℕ
+  inner_part = put_forest (after_names offset all) inside (put_cell 2 behind)
+
+  abbrev body : List ℕ
+  body = put_properties offset all inner_part
+
+  begins : token (put_forest offset (branch name all inside others) rest) ≡ Some (begin_node name, body)
+  begins = token-begin name body fits.0.0
+
+  has_all : (contents body ≡ inner_part) × (properties_in (length body) strings body ≡ all)
+      × (sound_properties (length body) strings body ≡ Some inner_part)
+  has_all =
+      properties-written strings (put_strings inside (put_strings others back)) inner_part offset all fits.0.1
+        (omega
+          ( fits.1, forest-grows (after_names offset all) inside
+          , forest-grows (after_forest (after_names offset all) inside) others
+          ))
+        fits.2 (stops-forest strings (after_names offset all) inside behind fits.0.2)
+
+  fits-inside : Before strings (after_names offset all) inside (put_strings others back)
+  fits-inside =
+      ( fits.0.2, omega (fits.1, forest-grows (after_forest (after_names offset all) inside) others)
+      , names-skipped strings (put_strings inside (put_strings others back)) offset all fits.2
+      )
+
+  fits-others : Before strings (after_forest (after_names offset all) inside) others back
+  fits-others =
+      ( fits.0.3, fits.1
+      , forest-skipped strings (put_strings others back) (after_names offset all) inside fits-inside.2
+      )
+
+take-most : {A : Type 0} (list : List A) (x : A) → take (length (list ++ [ x ]) - 1) (list ++ [ x ]) ≡ list
+take-most list x = take-front list [ x ] (length (list ++ [ x ]) - 1) (grind (lengths))
+
+nodes-written : (made : Tree) (back : List ℕ) (offset : ℕ) (forest : Forest) (rest : List ℕ) (within : List Node)
+    → Before made.strings offset forest back → 1 ≤ length within
+    → map seen (walk (length (put_forest offset forest rest)) made within (put_forest offset forest rest))
+      ≡ listed (length within) forest ++ map seen (walk (length rest) made within rest)
+nodes-written _ _ _ leaf _ _ _ _ = refl
+nodes-written made back offset (branch name all inside others) rest within fits some =
+    let known = has_all made.strings back offset name all inside others rest fits in
+    let one = nodes-written made (put_strings others back) (after_names offset all) inside (put_cell 2 later)
+          (within ++ [ here ]) (fits-inside made.strings back offset name all inside others rest fits)
+              (grind (lengths)) in
+    let two = nodes-written made back (after_forest (after_names offset all) inside) others rest within
+          (fits-others made.strings back offset name all inside others rest fits) some in
+    ap (map seen) (nodes-step made within (put_forest offset (branch name all inside others) rest)
+      ∙ ap (next-walk made (λ s more. walk (length more) made s more) within
+            (put_forest offset (branch name all inside others) rest))
+          (begins made.strings back offset name all inside others rest fits))
+    ∙ ap (λ list. (length within, name, list)
+          ∷ map seen (walk (length (contents holding)) made (within ++ [ here ]) (contents holding))) known.1
+    ∙ ap (λ list. (length within, name, all) ∷ map seen (walk (length list) made (within ++ [ here ]) list)) known.0
+    ∙ ap (λ list. (length within, name, all) ∷ list)
+        (one
+          ∙ ap (λ n. listed n inside
+              ++ map seen (walk (length (put_cell 2 later)) made (within ++ [ here ]) (put_cell 2 later))) deeper
+          ∙ ap (λ list. listed (suc (length within)) inside ++ map seen list) over
+          ∙ ap (λ list. listed (suc (length within)) inside ++ list) two
+          ∙ sym (append_assoc (listed (suc (length within)) inside) (listed (length within) others)
+              (map seen (walk (length rest) made within rest))))
+  where
+    later : List ℕ
+    later = put_forest (after_forest (after_names offset all) inside) others rest
+    holding : List ℕ
+    holding = put_properties offset all (put_forest (after_names offset all) inside (put_cell 2 later))
+    here : Node
+    here = record { tree = made; name = name; body = holding; parent = parent_of within }
+    deeper : length (within ++ [ here ]) ≡ suc (length within)
+    deeper = grind (lengths)
+    not_last : leb (length (within ++ [ here ])) 1 ≡ false
+    not_last = grind (lengths, some)
+    over : walk (length (put_cell 2 later)) made (within ++ [ here ]) (put_cell 2 later)
+        ≡ walk (length later) made within later
+    over =
+        nodes-step made (within ++ [ here ]) (put_cell 2 later)
+        ∙ ap (next-walk made (λ s more. walk (length more) made s more) (within ++ [ here ]) (put_cell 2 later))
+            (token-over later)
+        ∙ ap (λ test. cond test []
+              (walk (length later) made (take (length (within ++ [ here ]) - 1) (within ++ [ here ])) later)) not_last
+        ∙ ap (λ nodes. walk (length later) made nodes later) (take-most within here)
+
+closes-written : (strings back : List ℕ) (offset : ℕ) (forest : Forest) (rest : List ℕ) (inner : ℕ)
+    → Before strings offset forest back
+    → closes (length (put_forest offset forest rest)) inner strings (put_forest offset forest rest)
+      ≡ closes (length rest) inner strings rest
+closes-written _ _ _ leaf _ _ _ = refl
+closes-written strings back offset (branch name all inside others) rest inner fits =
+    closes-step strings inner (put_forest offset (branch name all inside others) rest)
+    ∙ ap (next-closes strings (λ s more. closes (length more) s strings more) inner
+          (put_forest offset (branch name all inside others) rest))
+        (begins strings back offset name all inside others rest fits)
+    ∙ ap (λ found. elim found [ None ↦ false | Some more ↦ closes (length more) (suc inner) strings more ])
+        (has_all strings back offset name all inside others rest fits).2
+    ∙ closes-written strings (put_strings others back) (after_names offset all) inside (put_cell 2 later) (suc inner)
+        (fits-inside strings back offset name all inside others rest fits)
+    ∙ closes-step strings (suc inner) (put_cell 2 later)
+    ∙ ap (next-closes strings (λ s more. closes (length more) s strings more) (suc inner) (put_cell 2 later))
+        (token-over later)
+    ∙ closes-written strings back (after_forest (after_names offset all) inside) others rest inner
+        (fits-others strings back offset name all inside others rest fits)
+  where
+    later : List ℕ
+    later = put_forest (after_forest (after_names offset all) inside) others rest
+
+-- ---- The whole structure block
+
+abbrev pub root_of : Source → Forest
+root_of source = branch [] source.holds source.inside leaf
+
+names-length : (offset : ℕ) (all : List Property) (rest : List ℕ)
+    → offset + length (put_names all rest) ≡ after_names offset all + length rest
+names-length _ [] _ = refl
+names-length offset (it ∷ all) rest =
+    grind (lengths, names-length (after_name offset it) all rest)
+
+strings-length : (offset : ℕ) (forest : Forest) (rest : List ℕ)
+    → offset + length (put_strings forest rest) ≡ after_forest offset forest + length rest
+strings-length _ leaf _ = refl
+strings-length offset (branch _ all inside others) rest =
+    names-length offset all (put_strings inside (put_strings others rest))
+    ∙ strings-length (after_names offset all) inside (put_strings others rest)
+    ∙ strings-length (after_forest (after_names offset all) inside) others rest
+
+root-fits : (source : Source) → CanBeWritten source → Before (strings_of source) 0 (root_of source) []
+root-fits source good =
+    ( ((refl, refl), good.1, good.2, tt)
+    , omega (strings-length 0 (root_of source) [], good.3)
+    , refl
+    )
+
+pub places-written : (source : Source) (made : Tree) → CanBeWritten source → made.structure ≡ structure_of source
+    → made.strings ≡ strings_of source → map seen (places made) ≡ listed 0 (root_of source)
+places-written source made good is_structure is_strings =
+    ap (λ list. map seen (walk (length list) made [] list)) is_structure
+    ∙ ap (map seen) (nodes-step made [] (structure_of source)
+        ∙ ap (next-walk made (λ s more. walk (length more) made s more) [] (structure_of source))
+            (begins made.strings [] 0 [] source.holds source.inside leaf (put_cell 9 []) fits))
+    ∙ ap (λ list. (0, [], list)
+          ∷ map seen (walk (length (contents holding)) made [ here ] (contents holding))) known.1
+    ∙ ap (λ list. (0, [], source.holds) ∷ map seen (walk (length list) made [ here ] list)) known.0
+    ∙ ap (λ list. (0, [], source.holds) ∷ list)
+        (nodes-written made [] (after_names 0 source.holds) source.inside (put_cell 2 (put_cell 9 [])) [ here ]
+            (fits-inside made.strings [] 0 [] source.holds source.inside leaf (put_cell 9 []) fits) omega
+          ∙ ap (λ list. listed 1 source.inside ++ map seen list) over)
+  where
+    fits : Before made.strings 0 (root_of source) []
+    fits = subst (λ strings. Before strings 0 (root_of source) []) (sym is_strings) (root-fits source good)
+    holding : List ℕ
+    holding =
+        put_properties 0 source.holds
+          (put_forest (after_names 0 source.holds) source.inside (put_cell 2 (put_cell 9 [])))
+    here : Node
+    here = record { tree = made; name = []; body = holding; parent = None }
+    known : (contents holding ≡ put_forest (after_names 0 source.holds) source.inside (put_cell 2 (put_cell 9 [])))
+        × (properties_in (length holding) made.strings holding ≡ source.holds)
+        × (sound_properties (length holding) made.strings holding
+          ≡ Some (put_forest (after_names 0 source.holds) source.inside (put_cell 2 (put_cell 9 []))))
+    known = has_all made.strings [] 0 [] source.holds source.inside leaf (put_cell 9 []) fits
+    over : walk (length (put_cell 2 (put_cell 9 []))) made [ here ] (put_cell 2 (put_cell 9 [])) ≡ []
+    over =
+        nodes-step made [ here ] (put_cell 2 (put_cell 9 []))
+        ∙ ap (next-walk made (λ s more. walk (length more) made s more) [ here ] (put_cell 2 (put_cell 9 [])))
+            (token-over (put_cell 9 []))
+
+pub root-written : (source : Source) → CanBeWritten source
+    → has_root (length (structure_of source)) (strings_of source) (structure_of source) ≡ true
+root-written source good =
+    root-step (strings_of source) (structure_of source)
+    ∙ ap (next-root (λ s more. has_root (length more) s more) (strings_of source) (structure_of source))
+        (begins (strings_of source) [] 0 [] source.holds source.inside leaf (put_cell 9 []) fits)
+    ∙ ap (λ found. elim found [ None ↦ false | Some more ↦ closes (length more) 0 (strings_of source) more ])
+        (has_all (strings_of source) [] 0 [] source.holds source.inside leaf (put_cell 9 []) fits).2
+    ∙ closes-written (strings_of source) [] (after_names 0 source.holds) source.inside (put_cell 2 (put_cell 9 [])) 0
+        (fits-inside (strings_of source) [] 0 [] source.holds source.inside leaf (put_cell 9 []) fits)
+    ∙ closes-step (strings_of source) 0 (put_cell 2 (put_cell 9 []))
+    ∙ ap (next-closes (strings_of source) (λ s more. closes (length more) s (strings_of source) more) 0
+          (put_cell 2 (put_cell 9 []))) (token-over (put_cell 9 []))
+    ∙ end-step (put_cell 9 [])
+    ∙ ap (next-end (λ _ more. is_end (length more) more) tt (put_cell 9 [])) (token-last [])
+  where
+    fits : Before (strings_of source) 0 (root_of source) []
+    fits = root-fits source good
+
+-- ---- Memory reservations
+
+entry-written : (it : ℕ × ℕ) (rest : List ℕ) → it.0 < 18446744073709551616 → it.1 < 18446744073709551616
+    → entry (put_double it.0 (put_double it.1 rest)) ≡ Some (it, rest)
+entry-written it rest one other =
+    ap (λ found. elim found [ None ↦ None | Some address ↦ then address ])
+      (read-double it.0 (put_double it.1 rest) one)
+    ∙ ap (λ found. elim found [ None ↦ None | Some size ↦ both (it.0, size.0) size.1 ]) (read-double it.1 rest other)
+  where
+    both : ℕ × ℕ → List ℕ → Option ((ℕ × ℕ) × List ℕ)
+    both pair_of more = Some (pair_of, more)
+    then : ℕ × List ℕ → Option ((ℕ × ℕ) × List ℕ)
+    then address =
+        elim (read 8 address.1) [ None ↦ None | Some size ↦ both (address.0, size.0) size.1 ]
+
+pub entries-written : (list : List (ℕ × ℕ)) (rest : List ℕ) (n : ℕ) → AreEntries list → length list < n
+    → (entries n (put_entries list rest) ≡ list) × (ends_reserved n (put_entries list rest) ≡ true)
+entries-written _ _ zero _ less = absurd (omega less)
+entries-written [] rest (suc n) _ _ =
+    ( ap (λ found. elim found [
+          None ↦ [] | Some it ↦ cond (is_last it.0) [] (it.0 ∷ entries n it.1)
+        ]) (entry-written (0, 0) rest omega omega)
+    , ap (λ found. elim found [
+          None ↦ false | Some it ↦ cond (is_last it.0) true (ends_reserved n it.1)
+        ]) (entry-written (0, 0) rest omega omega)
+    )
+entries-written (it ∷ list) rest (suc n) good less =
+    let known = entries-written list rest n good.3 (omega less) in
+    ( ap (λ found. elim found [
+          None ↦ [] | Some it ↦ cond (is_last it.0) [] (it.0 ∷ entries n it.1)
+        ]) (entry-written it (put_entries list rest) good.0 good.1)
+      ∙ ap (λ test. cond test [] (it ∷ entries n (put_entries list rest))) good.2
+      ∙ ap (λ more. it ∷ more) known.0
+    , ap (λ found. elim found [
+          None ↦ false | Some it ↦ cond (is_last it.0) true (ends_reserved n it.1)
+        ]) (entry-written it (put_entries list rest) good.0 good.1)
+      ∙ ap (λ test. cond test true (ends_reserved n (put_entries list rest))) good.2
+      ∙ known.1
+    )
+
+-- What is written before something is as long as it says.
+pub entries-split : (list : List (ℕ × ℕ)) (rest : List ℕ)
+    → (drop (reserved_size list) (put_entries list rest) ≡ rest)
+      × (length (put_entries list rest) ≡ reserved_size list + length rest)
+entries-split [] rest = (refl, omega)
+entries-split (it ∷ list) rest =
+    let known = entries-split list rest in
+    ( ap (λ n. drop n (put_entries (it ∷ list) rest)) {x = reserved_size (it ∷ list)} {y = 16 + reserved_size list}
+        omega
+      ∙ sym (drop-more (put_entries (it ∷ list) rest) 16 (reserved_size list)) ∙ known.0
+    , omega known.1
+    )
+
+-- ---- The header
+
+-- A header without a fault
+good-header : (bytes : List ℕ) → ltb (length bytes) 40 ≡ false → eqb (magic bytes) 0xd00dfeed ≡ true
+    → ltb (length bytes) (totalsize bytes) ≡ false
+    → leb 17 (version bytes) && leb (last_comp_version bytes) 17 ≡ true → blocks_fit bytes ≡ true
+    → tree bytes
+      ≡ Ok
+          (record {
+            total = totalsize bytes;
+            reserved = slice (off_mem_rsvmap bytes) (totalsize bytes - off_mem_rsvmap bytes) bytes;
+            structure = slice (off_dt_struct bytes) (size_dt_struct bytes) bytes;
+            strings = slice (off_dt_strings bytes) (size_dt_strings bytes) bytes;
+          })
+good-header _ long is_magic whole is_version fit = rw (long, is_magic, whole, is_version, fit) refl
+
+-- What the header of a tree says, once it is written
+abbrev pub made_of : Source → Tree
+made_of source =
+    record {
+      total = total_of source;
+      reserved = put_entries source.reserved (structure_of source ++ strings_of source);
+      structure = structure_of source;
+      strings = strings_of source;
+    }
+
+-- The lengths of the parts, and that they are where the header says
+mod _ (source : Source) (good : CanBeWritten source) where
+
+  abbrev size : ℕ
+  size = reserved_size source.reserved
+
+  abbrev blocks : List ℕ
+  blocks = structure_of source ++ strings_of source
+
+  all-long : length (written source) ≡ total_of source
+  all-long = omega (entries-split source.reserved blocks, length-append (structure_of source) (strings_of source))
+
+  at-structure : drop (40 + size) (written source) ≡ blocks
+  at-structure = sym (drop-more (written source) 40 size) ∙ (entries-split source.reserved blocks).0
+
+  at-strings : drop (40 + size + length (structure_of source)) (written source) ≡ strings_of source
+  at-strings =
+      sym (drop-more (written source) (40 + size) (length (structure_of source)))
+      ∙ ap (drop (length (structure_of source))) at-structure
+      ∙ drop-front (structure_of source) (strings_of source) (length (structure_of source)) refl
+
+  is-total : totalsize (written source) ≡ total_of source
+  is-total = number-cell (total_of source) good.3
+
+  is-structure : off_dt_struct (written source) ≡ 40 + size
+  is-structure = number-cell (40 + size) (omega good.3)
+
+  is-strings : off_dt_strings (written source) ≡ 40 + size + length (structure_of source)
+  is-strings = number-cell (40 + size + length (structure_of source)) (omega good.3)
+
+  is-strings-size : size_dt_strings (written source) ≡ length (strings_of source)
+  is-strings-size = number-cell (length (strings_of source)) (omega good.3)
+
+  is-structure-size : size_dt_struct (written source) ≡ length (structure_of source)
+  is-structure-size = number-cell (length (structure_of source)) (omega good.3)
+
+  take-whole : (list : List ℕ) → take (length list) list ≡ list
+  take-whole list = ap (take (length list)) (sym (append-nil list)) ∙ take-front list [] (length list) refl
+
+  fields : (total one two three four : ℕ) (bytes : List ℕ)
+      → total ≡ total_of source → one ≡ 40 + size → two ≡ length (structure_of source)
+      → three ≡ 40 + size + length (structure_of source) → four ≡ length (strings_of source) → bytes ≡ written source
+      → (record { total = total; reserved = slice 40 (total - 40) bytes; structure = slice one two bytes;
+          strings = slice three four bytes }) ≡ made_of source
+  fields total one two three four bytes a b c d e f =
+      rw (a, b, c, d, e, f)
+        (rw (at-structure, at-strings, is_reserved, is_first, take-whole (strings_of source)) refl)
+    where
+      is_first : take (length (structure_of source)) blocks ≡ structure_of source
+      is_first = take-front (structure_of source) (strings_of source) (length (structure_of source)) refl
+      is_reserved : take (total_of source - 40) (drop 40 (written source)) ≡ put_entries source.reserved blocks
+      is_reserved =
+          ap (λ n. take n (put_entries source.reserved blocks)) {y = length (put_entries source.reserved blocks)}
+            (omega (entries-split source.reserved blocks, length-append (structure_of source) (strings_of source)))
+          ∙ take-whole (put_entries source.reserved blocks)
+
+  fits-all : blocks_fit (written source) ≡ true
+  fits-all =
+      rw (is-total, is-structure, is-strings, is-strings-size, is-structure-size)
+        (go (reserved_size source.reserved) (length (structure_of source)) (length (strings_of source)) refl)
+    where
+      go : (a b c : ℕ) → a ≡ 16 * length source.reserved + 16
+          → block_fits 40 0 8 (40 + a + b + c) && block_fits (40 + a) b 4 (40 + a + b + c)
+            && block_fits (40 + a + b) c 1 (40 + a + b + c) ≡ true
+      go a b c is = grind (is)
+
+  pub read-written : tree (written source) ≡ Ok (made_of source)
+  read-written =
+      good-header (written source) (grind only (all-long, long)) refl
+        (rw (all-long, is-total) (grind only omega-same)) refl fits-all
+      ∙ ap (λ it. Ok it)
+          (fields (totalsize (written source)) (off_dt_struct (written source)) (size_dt_struct (written source))
+            (off_dt_strings (written source)) (size_dt_strings (written source)) (written source)
+            is-total is-structure is-structure-size is-strings is-strings-size refl)
+    where
+      long : 40 ≤ total_of source
+      long = omega
+      omega-same : total_of source ≤ total_of source
+      omega-same = omega

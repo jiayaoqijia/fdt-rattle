@@ -1,0 +1,268 @@
+-- Copyright 2026 The fdt-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What is in a property (2.2.4), the properties that chapter 2 defines for every node, and the nodes of chapter 3.
+
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Text.Str use is_utf8
+from Rattle.fdt.specs.Blocks use Tree, read
+from Rattle.fdt.specs.Nodes use
+    Node, Property, all_nodes, before, children, first, first_of, node_at, property, same
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, not, take, ℕ, ◌&&◌, ◌*◌, ◌+◌, ◌∷◌, ◌||◌
+from std.List use map
+from package.text.TextBytes use bytes
+
+-- ---- Texts and numbers
+
+-- Without the zeros at the end
+abbrev pub trimmed : List ℕ → List ℕ
+trimmed [] = []
+trimmed (byte ∷ rest) =
+    elim (trimmed rest) [ [] ↦ cond (eqb byte 0) [] [ byte ] | next ∷ more ↦ byte ∷ next ∷ more ]
+
+abbrev pub text : (value : List ℕ) → Option (List ℕ)
+text value = cond (is_utf8 (trimmed value)) (Some (trimmed value)) None
+
+abbrev pub text_of : Option Property → Option (List ℕ)
+text_of found = elim found [ None ↦ None | Some it ↦ text it.value ]
+
+-- A number of one or two cells
+abbrev pub whole_number : (value : List ℕ) → Option ℕ
+whole_number value =
+    cond (eqb (length value) 4 || eqb (length value) 8)
+      (elim (read (length value) value) [ None ↦ None | Some it ↦ Some it.0 ]) None
+
+abbrev pub number_of : Option Property → Option ℕ
+number_of found = elim found [ None ↦ None | Some it ↦ whole_number it.value ]
+
+abbrev pub first_cell : (value : List ℕ) → Option ℕ
+first_cell value = elim (read 4 value) [ None ↦ None | Some it ↦ Some it.0 ]
+
+abbrev pub cell_of : Option Property → Option ℕ
+cell_of found = elim found [ None ↦ None | Some it ↦ first_cell it.value ]
+
+-- The texts of a list, each with a zero after it. The last zero may be missing. It ends at one that isn't UTF-8.
+abbrev pub text_list : (fuel : ℕ) → List ℕ → List (List ℕ)
+text_list zero _ = []
+text_list (suc fuel) [] = []
+text_list (suc fuel) (byte ∷ rest) =
+    let next = before 0 (byte ∷ rest) in
+    cond (is_utf8 next) (next ∷ text_list fuel (drop (length next + 1) (byte ∷ rest))) []
+
+-- ---- compatible (2.3.1) and phandle (2.3.3)
+
+abbrev pub compatible : Node → Option (List (List ℕ))
+compatible node =
+    elim (property node (bytes "compatible")) [ None ↦ None | Some it ↦ Some (text_list (length it.value) it.value) ]
+
+abbrev pub any : {A : Type 0} → (A → Bool) → List A → Bool
+any _ [] = false
+any test (x ∷ rest) = test x || any test rest
+
+abbrev pub is_compatible : (wanted : List (List ℕ)) → Node → Bool
+is_compatible wanted node =
+    elim (compatible node) [ None ↦ false | Some all ↦ any (λ it. any (same it) wanted) all ]
+
+abbrev pub find_compatible : Tree → (wanted : List (List ℕ)) → Option Node
+find_compatible tree wanted = first_of (is_compatible wanted) (all_nodes tree)
+
+abbrev pub has_phandle : ℕ → Node → Bool
+has_phandle phandle node =
+    elim (cell_of (property node (bytes "phandle"))) [ None ↦ false | Some it ↦ eqb it phandle ]
+
+abbrev pub find_phandle : Tree → ℕ → Option Node
+find_phandle tree phandle = first_of (has_phandle phandle) (all_nodes tree)
+
+-- ---- #address-cells and #size-cells (2.3.5), and reg (2.3.6)
+
+abbrev pub or : {A : Type 0} → Option A → A → A
+or found default = elim found [ None ↦ default | Some it ↦ it ]
+
+-- How many cells an address and a size have in the nodes in this one
+abbrev pub cell_sizes : Node → ℕ × ℕ
+cell_sizes node =
+    (or (cell_of (property node (bytes "#address-cells"))) 2, or (cell_of (property node (bytes "#size-cells"))) 1)
+
+-- The node that it is in, whose name isn't kept
+abbrev pub parent_node : Node → Option Node
+parent_node node =
+    elim node.parent [
+      None ↦ None
+    | Some body ↦ Some (record { tree = node.tree; name = []; body = body; parent = None })
+    ]
+
+abbrev pub parent_sizes : Node → ℕ × ℕ
+parent_sizes node = elim (parent_node node) [ None ↦ (2, 1) | Some it ↦ cell_sizes it ]
+
+-- A number of one or two cells, and what is after it
+abbrev pub cells : (count : ℕ) → List ℕ → Option (ℕ × List ℕ)
+cells count value = cond (eqb count 1 || eqb count 2) (read (4 * count) value) None
+
+-- An address with a size, or without one if a size has no cells
+abbrev pub Region : Type 0
+Region = ℕ × Option ℕ
+
+abbrev pub region : (address size : ℕ) → List ℕ → Option (Region × List ℕ)
+region address size value =
+    elim (cells address value) [
+      None ↦ None
+    | Some start ↦
+        cond (eqb size 0) (Some ((start.0, None), start.1))
+          (elim (cells size start.1) [ None ↦ None | Some it ↦ Some ((start.0, Some it.0), it.1) ])
+    ]
+
+abbrev pub regions : (fuel address size : ℕ) → List ℕ → List Region
+regions zero _ _ _ = []
+regions (suc fuel) address size value =
+    elim (region address size value) [ None ↦ [] | Some it ↦ it.0 ∷ regions fuel address size it.1 ]
+
+-- The regions of `reg`. There is no answer if an address or a size has more than 64 bits.
+abbrev pub reg : Node → Option (List Region)
+reg node =
+    let sizes = parent_sizes node in
+    cond (leb sizes.0 2 && leb sizes.1 2)
+      (elim (property node (bytes "reg")) [
+        None ↦ None
+      | Some it ↦ Some (regions (length it.value) sizes.0 sizes.1 it.value)
+      ]) None
+
+-- The same as bytes, for any number of cells
+abbrev pub raw_regions : (fuel address size : ℕ) → List ℕ → List (List ℕ × List ℕ)
+raw_regions zero _ _ _ = []
+raw_regions (suc fuel) address size value =
+    cond (not (eqb (address + size) 0) && leb (4 * address + 4 * size) (length value))
+      ((take (4 * address) value, take (4 * size) (drop (4 * address) value))
+        ∷ raw_regions fuel address size (drop (4 * size) (drop (4 * address) value))) []
+
+abbrev pub raw_reg : Node → Option (List (List ℕ × List ℕ))
+raw_reg node =
+    elim (property node (bytes "reg")) [
+      None ↦ None
+    | Some it ↦ Some (raw_regions (length it.value) (parent_sizes node).0 (parent_sizes node).1 it.value)
+    ]
+
+-- ---- Interrupts (2.4)
+
+abbrev pub interrupt_cells : Node → Option ℕ
+interrupt_cells node = cell_of (property node (bytes "#interrupt-cells"))
+
+abbrev pub interrupt_parent : Node → Option Node
+interrupt_parent node =
+    elim (cell_of (property node (bytes "interrupt-parent"))) [
+      None ↦ None
+    | Some phandle ↦ find_phandle node.tree phandle
+    ]
+
+-- Without an `interrupt-parent` that leads to a node, it is the node that this one is in.
+abbrev pub parent_interrupt_cells : Node → Option ℕ
+parent_interrupt_cells node =
+    elim (interrupt_parent node) [
+      None ↦ elim (parent_node node) [ None ↦ None | Some it ↦ interrupt_cells it ]
+    | Some it ↦ interrupt_cells it
+    ]
+
+abbrev pub numbers : (fuel count : ℕ) → List ℕ → List ℕ
+numbers zero _ _ = []
+numbers (suc fuel) count value =
+    elim (cells count value) [ None ↦ [] | Some it ↦ it.0 ∷ numbers fuel count it.1 ]
+
+abbrev pub interrupts : Node → Option (List ℕ)
+interrupts node =
+    elim (parent_interrupt_cells node) [
+      None ↦ None
+    | Some count ↦
+        elim (property node (bytes "interrupts")) [
+          None ↦ None
+        | Some it ↦ Some (numbers (length it.value) count it.value)
+        ]
+    ]
+
+-- ---- /aliases (3.3), and a path that may be an alias
+
+abbrev pub aliases : Tree → Option Node
+aliases tree = node_at tree (bytes "/aliases")
+
+abbrev pub alias : Tree → (name : List ℕ) → Option (List ℕ)
+alias tree name = elim (aliases tree) [ None ↦ None | Some node ↦ text_of (property node name) ]
+
+abbrev pub alias_node : Tree → (name : List ℕ) → Option Node
+alias_node tree name = elim (alias tree name) [ None ↦ None | Some path ↦ node_at tree path ]
+
+abbrev pub find_node : Tree → (path : List ℕ) → Option Node
+find_node tree path = elim (node_at tree path) [ None ↦ alias_node tree path | Some node ↦ Some node ]
+
+-- The aliases whose value is a text
+abbrev pub all_aliases : List Property → List (List ℕ × List ℕ)
+all_aliases [] = []
+all_aliases (it ∷ rest) =
+    elim (text it.value) [ None ↦ all_aliases rest | Some path ↦ (it.name, path) ∷ all_aliases rest ]
+
+-- ---- /memory (3.4)
+
+pub record Area : Type 0 where
+  pub effective : ℕ
+  pub physical : ℕ
+  pub size : ℕ
+
+abbrev pub area : (value : List ℕ) → Option Area
+area value =
+    elim (read 8 value) [
+      None ↦ None
+    | Some effective ↦
+        elim (read 8 effective.1) [
+          None ↦ None
+        | Some physical ↦
+            elim (read 4 physical.1) [
+              None ↦ None
+            | Some size ↦ Some (record { effective = effective.0; physical = physical.0; size = size.0 })
+            ]
+        ]
+    ]
+
+abbrev pub initial_mapped_area : Node → Option Area
+initial_mapped_area node =
+    elim (property node (bytes "initial-mapped-area")) [ None ↦ None | Some it ↦ area it.value ]
+
+-- ---- /chosen (3.6)
+
+-- What comes after a colon, which is 58, isn't part of the path.
+abbrev pub console : Tree → Node → (name : List ℕ) → Option Node
+console tree chosen name =
+    elim (text_of (property chosen name)) [ None ↦ None | Some path ↦ find_node tree (before 58 path) ]
+
+abbrev pub stdout : Tree → Node → Option Node
+stdout tree chosen = console tree chosen (bytes "stdout-path")
+
+abbrev pub stdin : Tree → Node → Option Node
+stdin tree chosen =
+    elim (console tree chosen (bytes "stdin-path")) [ None ↦ stdout tree chosen | Some it ↦ Some it ]
+
+-- ---- /cpus (3.7, 3.8)
+
+abbrev pub is_cpu : Node → Bool
+is_cpu node = same (before 64 node.name) (bytes "cpu")
+
+-- What a node says, or else the one that it is in
+abbrev pub frequency : (parent node : Node) (name : List ℕ) → Option ℕ
+frequency parent node name =
+    elim (property node name) [ None ↦ number_of (property parent name) | Some it ↦ whole_number it.value ]
+
+abbrev pub cpu_ids : Node → Option (List ℕ)
+cpu_ids node =
+    elim (property node (bytes "reg")) [
+      None ↦ None
+    | Some it ↦ Some (numbers (length it.value) (parent_sizes node).0 it.value)
+    ]
+
+pub record Cpu : Type 0 where
+  pub parent : Node
+  pub node : Node
+
+abbrev pub cpus_in : (parent : Node) → List Node → List Cpu
+cpus_in _ [] = []
+cpus_in parent (node ∷ rest) =
+    cond (is_cpu node) (record { parent = parent; node = node } ∷ cpus_in parent rest) (cpus_in parent rest)
+
+abbrev pub cpus : Tree → List Cpu
+cpus tree = elim (find_node tree (bytes "/cpus")) [ None ↦ [] | Some node ↦ cpus_in node (children node) ]

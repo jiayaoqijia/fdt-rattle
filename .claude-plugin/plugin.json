@@ -1,0 +1,12 @@
+{
+  "name": "fdt-rattle",
+  "version": "0.1.0",
+  "description": "Use fdt-rattle, a proved reader for flattened device trees (DTB files) in Rattle: nodes, properties, paths, reg, interrupts, aliases, chosen, memory and cpus, exactly as chapter 5 of the Devicetree Specification defines them.",
+  "author": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "license": "GPL-3.0-only",
+  "homepage": "https://github.com/jiayaoqijia/fdt-rattle",
+  "repository": "https://github.com/jiayaoqijia/fdt-rattle"
+}

@@ -1,0 +1,11 @@
+# Writes cases for the vector test, with the answers of a plain reader, and what the Rust crate `fdt` says to each.
+[package]
+name = "oracle"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+
+[dependencies]
+crates-fdt = { package = "fdt", version = "=0.1.5" }
+fdt = { package = "reference", path = "reference" }

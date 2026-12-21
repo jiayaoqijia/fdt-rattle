@@ -1,0 +1,389 @@
+// Copyright 2026 The fdt-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The nodes that the specification names, with what is in them.
+
+use std::marker::Model;
+
+use crate::node::{
+    CellSizes, Children, FdtNode, NodeProperty, Numbers, Properties, Regions, text,
+};
+use crate::parsing::{cell, double, past, same};
+use crate::path::{before, node_at};
+
+/// The texts of a `compatible` property, the most specific one first.
+#[derive(Clone, Copy)]
+pub struct Compatible<'a> {
+    pub(crate) data: &'a [u8],
+}
+
+impl<'a> Model for Compatible<'a> {
+    ghost Value = { List (List ℕ) };
+    ghost Compatible = { λ bytes. specs.text_list (length bytes.now) bytes.now };
+}
+
+impl<'a> Compatible<'a> {
+    pub fn first(self) -> Option<&'a str>
+        ensures { specs.here result ≡ specs.first self }
+    {
+        self.all().next()
+    }
+
+    pub fn all(self) -> Texts<'a>
+        ensures few { length result < 2 ^ 63 }
+        ensures value { result ≡ self }
+    {
+        Texts { rest: self.data }
+    }
+}
+
+/// The texts of a list. A contract sees those that are left.
+#[derive(Clone, Copy)]
+pub struct Texts<'a> {
+    rest: &'a [u8],
+}
+
+impl<'a> Model for Texts<'a> {
+    ghost Value = { List (List ℕ) };
+    ghost Texts = { λ rest. specs.text_list (length rest.now) rest.now };
+}
+
+impl<'a> Iterator for Texts<'a> {
+    type Item = &'a str;
+
+    ghost next_gives = { specs.iter.Lifted specs.iter.YieldsFirstRef };
+    ghost remaining = { specs.remaining.from_first λ it. it.now };
+
+    fn next(&mut self) -> Option<&'a str> {
+        if self.rest.len() == 0 {
+            return None;
+        }
+        let next = before(self.rest, 0);
+        match std::str::from_utf8(next) {
+            Ok(text) => {
+                self.rest = past(self.rest, next.len() + 1);
+                Some(text)
+            }
+            Err(_) => None,
+        }
+    }
+}
+
+/// The node `/`.
+#[derive(Clone, Copy)]
+pub struct Root<'b, 'a> {
+    pub(crate) node: FdtNode<'b, 'a>,
+}
+
+impl<'b, 'a> Model for Root<'b, 'a> {
+    ghost Value = { specs.Node };
+    ghost Root = { λ node. node };
+}
+
+impl<'b, 'a> Root<'b, 'a> {
+    pub fn cell_sizes(self) -> CellSizes
+        ensures { specs.sizes_of result ≡ specs.cell_sizes self }
+    {
+        self.node.cell_sizes()
+    }
+
+    /// The property `model`.
+    pub fn model(self) -> Option<&'a str>
+        ensures { specs.here result ≡ specs.text_of (specs.property self (specs.bytes "model")) }
+    {
+        text(self.node.property("model")?.value)
+    }
+
+    pub fn compatible(self) -> Option<Compatible<'a>>
+        ensures { result ≡ specs.compatible self }
+    {
+        self.node.compatible()
+    }
+
+    pub fn properties(self) -> Properties<'a>
+        ensures value { result ≡ specs.properties self }
+        ensures few { length result < 2 ^ 63 }
+    {
+        self.node.properties()
+    }
+
+    pub fn property(self, name: &str) -> Option<NodeProperty<'a>>
+        ensures { result ≡ specs.property self name.now }
+    {
+        self.node.property(name)
+    }
+}
+
+/// The node `/aliases`, whose properties are short names for paths.
+#[derive(Clone, Copy)]
+pub struct Aliases<'b, 'a> {
+    pub(crate) node: FdtNode<'b, 'a>,
+}
+
+impl<'b, 'a> Model for Aliases<'b, 'a> {
+    ghost Value = { specs.Node };
+    ghost Aliases = { λ node. node };
+}
+
+impl<'b, 'a> Aliases<'b, 'a> {
+    /// The path that an alias stands for.
+    pub fn resolve(self, alias: &str) -> Option<&'a str>
+        ensures { specs.here result ≡ specs.text_of (specs.property self alias.now) }
+    {
+        text(self.node.property(alias)?.value)
+    }
+
+    /// The node that an alias stands for. Its path can't be another alias.
+    pub fn resolve_node(self, alias: &str) -> Option<FdtNode<'b, 'a>>
+        ensures { result ≡ specs.resolved self alias.now }
+    {
+        self.find(alias.as_bytes())
+    }
+
+    pub(crate) fn find(self, alias: &[u8]) -> Option<FdtNode<'b, 'a>>
+        ensures { result ≡ specs.resolved self alias.now }
+    {
+        let path = text(self.node.first_named(alias)?.value)?;
+        node_at(self.node.tree, path.as_bytes())
+    }
+
+    /// All aliases whose value is a text.
+    pub fn all(self) -> AllAliases<'a>
+        ensures value { result ≡ specs.all_aliases (specs.properties self) }
+        ensures few { length result < 2 ^ 63 }
+    {
+        AllAliases { properties: self.node.properties() }
+    }
+}
+
+/// Aliases with their paths. A contract sees those that are left.
+#[derive(Clone, Copy)]
+pub struct AllAliases<'a> {
+    properties: Properties<'a>,
+}
+
+impl<'a> Model for AllAliases<'a> {
+    ghost Value = { List (List ℕ × List ℕ) };
+    ghost AllAliases = { λ properties. specs.all_aliases properties };
+}
+
+impl<'a> Iterator for AllAliases<'a> {
+    type Item = (&'a str, &'a str);
+
+    ghost next_gives = { specs.iter.Lifted (specs.iter.YieldsFirstBy specs.both_here) };
+    ghost remaining = { specs.remaining.from_first specs.both_here };
+
+    fn next(&mut self) -> Option<(&'a str, &'a str)> {
+        'properties: while let Some(property) = self.properties.next() {
+            if let Some(path) = text(property.value) {
+                return Some((property.name, path));
+            }
+        }
+        None
+    }
+}
+
+/// The node `/chosen`, with what the boot program chose.
+#[derive(Clone, Copy)]
+pub struct Chosen<'b, 'a> {
+    pub(crate) node: FdtNode<'b, 'a>,
+}
+
+impl<'b, 'a> Model for Chosen<'b, 'a> {
+    ghost Value = { specs.Node };
+    ghost Chosen = { λ node. node };
+}
+
+impl<'b, 'a> Chosen<'b, 'a> {
+    pub fn bootargs(self) -> Option<&'a str>
+        ensures { specs.here result ≡ specs.text_of (specs.property self (specs.bytes "bootargs")) }
+    {
+        text(self.node.property("bootargs")?.value)
+    }
+
+    /// The node for output. What comes after a colon in `stdout-path` isn't part of the path.
+    pub fn stdout(self) -> Option<FdtNode<'b, 'a>>
+        ensures { result ≡ specs.stdout self.tree self }
+    {
+        self.console("stdout-path")
+    }
+
+    /// The node for input, which is that for output if none is given.
+    pub fn stdin(self) -> Option<FdtNode<'b, 'a>>
+        ensures { result ≡ specs.stdin self.tree self }
+    {
+        match self.console("stdin-path") {
+            Some(node) => Some(node),
+            None => self.stdout(),
+        }
+    }
+
+    fn console(self, name: &str) -> Option<FdtNode<'b, 'a>>
+        ensures { result ≡ specs.console self.tree self name.now }
+    {
+        let path = text(self.node.property(name)?.value)?;
+        self.node.tree.find(before(path.as_bytes(), b':'))
+    }
+}
+
+/// The node `/memory`.
+#[derive(Clone, Copy)]
+pub struct Memory<'b, 'a> {
+    pub(crate) node: FdtNode<'b, 'a>,
+}
+
+impl<'b, 'a> Model for Memory<'b, 'a> {
+    ghost Value = { specs.Node };
+    ghost Memory = { λ node. node };
+}
+
+impl<'b, 'a> Memory<'b, 'a> {
+    /// The regions of `reg`, or none if there is no `reg` that can be read.
+    pub fn regions(&self) -> Regions<'a>
+        ensures value { result ≡ specs.or (specs.reg self.now) [] }
+        ensures few { length result < 2 ^ 63 }
+    {
+        match self.node.reg() {
+            Some(regions) => regions,
+            None => Regions { address: 1, size: 1, rest: &[] },
+        }
+    }
+
+    /// The property `initial-mapped-area`.
+    pub fn initial_mapped_area(&self) -> Option<MappedArea>
+        ensures { specs.maybe specs.area_of result ≡ specs.initial_mapped_area self.now }
+    {
+        let property = self.node.property("initial-mapped-area")?;
+        let (effective_address, rest) = double(property.value)?;
+        let (physical_address, rest) = double(rest)?;
+        let (size, _) = cell(rest)?;
+        Some(MappedArea {
+            effective_address: effective_address as usize,
+            physical_address: physical_address as usize,
+            size: size as usize,
+        })
+    }
+}
+
+/// Memory that is mapped when the program starts.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MappedArea {
+    pub effective_address: usize,
+    pub physical_address: usize,
+    pub size: usize,
+}
+
+/// A node `cpu` in `/cpus`.
+#[derive(Clone, Copy)]
+pub struct Cpu<'b, 'a> {
+    pub(crate) parent: FdtNode<'b, 'a>,
+    pub(crate) node: FdtNode<'b, 'a>,
+}
+
+impl<'b, 'a> Model for Cpu<'b, 'a> {
+    ghost Value = { specs.Cpu };
+    ghost Cpu = { λ parent node. record { parent = parent; node = node } };
+}
+
+impl<'b, 'a> Cpu<'b, 'a> {
+    /// The numbers of its threads, from `reg`.
+    pub fn ids(self) -> Option<CpuIds<'a>>
+        ensures { result ≡ specs.cpu_ids self.node }
+    {
+        let count = self.node.parent_cell_sizes().address_cells;
+        Some(CpuIds { count, rest: self.node.property("reg")?.value })
+    }
+
+    /// `clock-frequency`, which may be in `/cpus` for all of them.
+    pub fn clock_frequency(self) -> Option<usize>
+        ensures { result ≡ specs.frequency self.parent self.node (specs.bytes "clock-frequency") }
+    {
+        self.frequency("clock-frequency")
+    }
+
+    /// `timebase-frequency`, which may be in `/cpus` for all of them.
+    pub fn timebase_frequency(self) -> Option<usize>
+        ensures { result ≡ specs.frequency self.parent self.node (specs.bytes "timebase-frequency") }
+    {
+        self.frequency("timebase-frequency")
+    }
+
+    fn frequency(self, name: &str) -> Option<usize>
+        ensures { result ≡ specs.frequency self.parent self.node name.now }
+    {
+        match self.node.property(name) {
+            Some(property) => property.as_usize(),
+            None => self.parent.property(name)?.as_usize(),
+        }
+    }
+
+    pub fn properties(self) -> Properties<'a>
+        ensures value { result ≡ specs.properties self.node }
+        ensures few { length result < 2 ^ 63 }
+    {
+        self.node.properties()
+    }
+
+    pub fn property(self, name: &str) -> Option<NodeProperty<'a>>
+        ensures { result ≡ specs.property self.node name.now }
+    {
+        self.node.property(name)
+    }
+}
+
+/// The numbers of a CPU's threads.
+#[derive(Clone, Copy)]
+pub struct CpuIds<'a> {
+    count: usize,
+    rest: &'a [u8],
+}
+
+impl<'a> Model for CpuIds<'a> {
+    ghost Value = { List ℕ };
+    ghost CpuIds = { λ count rest. specs.numbers (length rest.now) count rest.now };
+}
+
+impl<'a> CpuIds<'a> {
+    pub fn first(self) -> Option<usize>
+        ensures { result ≡ specs.first self }
+    {
+        self.all().next()
+    }
+
+    pub fn all(self) -> Numbers<'a>
+        ensures value { result ≡ self }
+        ensures few { length result < 2 ^ 63 }
+    {
+        Numbers { count: self.count, rest: self.rest }
+    }
+}
+
+/// The nodes `cpu` in `/cpus`. A contract sees those that are left.
+#[derive(Clone, Copy)]
+pub struct Cpus<'b, 'a> {
+    pub(crate) found: Option<(FdtNode<'b, 'a>, Children<'b, 'a>)>,
+}
+
+impl<'b, 'a> Model for Cpus<'b, 'a> {
+    ghost Value = { List specs.Cpu };
+    ghost Cpus = { λ found. specs.cpus_of found };
+}
+
+impl<'b, 'a> Iterator for Cpus<'b, 'a> {
+    type Item = Cpu<'b, 'a>;
+
+    ghost next_gives = { specs.iter.Lifted specs.iter.YieldsFirst };
+    ghost remaining = { specs.remaining.from_first λ it. it };
+
+    fn next(&mut self) -> Option<Cpu<'b, 'a>> {
+        let (parent, mut children) = self.found?;
+        'children: while let Some(node) = children.next() {
+            if same(before(node.name.as_bytes(), b'@'), b"cpu") {
+                self.found = Some((parent, children));
+                return Some(Cpu { parent, node });
+            }
+        }
+        self.found = None;
+        None
+    }
+}

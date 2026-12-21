@@ -1,0 +1,161 @@
+// Copyright 2026 The fdt-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Numbers, texts and tokens at the start of some bytes.
+
+use std::marker::Model;
+
+/// The big-endian number in the first four bytes, and what is after them.
+#[inline(always)]
+pub(crate) fn cell(bytes: &[u8]) -> Option<(u32, &[u8])>
+    ensures { specs.and_rest result ≡ specs.read 4 bytes.now }
+{
+    let (first, rest) = bytes.split_first_chunk::<4>()?;
+    Some((u32::from_be_bytes(*first), rest))
+}
+
+/// The same with eight bytes.
+#[inline(always)]
+pub(crate) fn double(bytes: &[u8]) -> Option<(u64, &[u8])>
+    ensures { specs.and_rest result ≡ specs.read 8 bytes.now }
+{
+    let (first, rest) = bytes.split_first_chunk::<8>()?;
+    Some((u64::from_be_bytes(*first), rest))
+}
+
+/// Where the first zero is.
+#[inline]
+pub(crate) fn zero_at(bytes: &[u8]) -> Option<usize>
+    ensures { specs.IsZeroAt bytes.now result }
+{
+    let mut i = 0;
+    'bytes: while i < bytes.len() {
+        if bytes[i] == 0 {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// The text before the first zero.
+#[inline]
+pub(crate) fn text_at(bytes: &[u8]) -> Option<&str>
+    ensures { specs.here result ≡ specs.text_at bytes.now }
+{
+    let end = zero_at(bytes)?;
+    let (text, _) = bytes.split_at(end);
+    match std::str::from_utf8(text) {
+        Ok(text) => Some(text),
+        Err(_) => None,
+    }
+}
+
+/// All bytes from there on, or none if there are fewer.
+#[inline(always)]
+pub(crate) fn past(bytes: &[u8], count: usize) -> &[u8]
+    ensures { result.now ≡ drop count bytes.now }
+{
+    if count <= bytes.len() { bytes.split_at(count).1 } else { &[] }
+}
+
+/// A token of the structure block.
+#[derive(Clone, Copy)]
+pub(crate) enum Token<'a> {
+    BeginNode(&'a str),
+    EndNode,
+    Prop(&'a [u8], u32),
+    Nop,
+    End,
+}
+
+impl<'a> Model for Token<'a> {
+    ghost Value = { specs.Token };
+    ghost BeginNode = { λ name. specs.begin_node name.now };
+    ghost EndNode = { specs.end_node };
+    ghost Prop = { λ value name_offset. specs.prop value.now name_offset };
+    ghost Nop = { specs.nop };
+    ghost End = { specs.end };
+}
+
+/// The next token, and what is after it and its padding.
+#[inline(always)]
+pub(crate) fn token(bytes: &[u8]) -> Option<(Token<'_>, &[u8])>
+    ensures { specs.and_rest result ≡ specs.token bytes.now }
+{
+    let (kind, rest) = cell(bytes)?;
+    if kind == 1 {
+        let name = text_at(rest)?;
+        let size = (name.len() + 4) / 4 * 4;
+        return Some((Token::BeginNode(name), past(rest, size)));
+    }
+    if kind == 2 {
+        return Some((Token::EndNode, rest));
+    }
+    if kind == 3 {
+        let (size, rest) = cell(rest)?;
+        let (offset, rest) = cell(rest)?;
+        let size = size as usize;
+        if size > rest.len() {
+            return None;
+        }
+        let (value, _) = rest.split_at(size);
+        return Some((Token::Prop(value, offset), past(rest, (size + 3) / 4 * 4)));
+    }
+    if kind == 4 {
+        return Some((Token::Nop, rest));
+    }
+    if kind == 9 {
+        return Some((Token::End, rest));
+    }
+    None
+}
+
+#[inline(always)]
+pub(crate) fn same(one: &[u8], other: &[u8]) -> bool
+    ensures { result ≡ specs.same one.now other.now }
+{
+    one == other
+}
+
+/// The text at an offset of the strings block.
+#[inline(always)]
+pub(crate) fn string_at(strings: &[u8], offset: u32) -> Option<&str>
+    ensures { specs.here result ≡ specs.string_at strings.now offset }
+{
+    text_at(past(strings, offset as usize))
+}
+
+/// The texts of the strings block. A contract sees those that are left.
+#[derive(Clone, Copy)]
+pub struct Strings<'a> {
+    pub(crate) rest: &'a [u8],
+}
+
+impl<'a> Model for Strings<'a> {
+    ghost Value = { List (List ℕ) };
+    ghost Strings = { λ rest. specs.texts (length rest.now) rest.now };
+}
+
+impl<'a> Iterator for Strings<'a> {
+    type Item = &'a str;
+
+    ghost next_gives = { specs.iter.Lifted specs.iter.YieldsFirstRef };
+    ghost remaining = { specs.remaining.from_first λ it. it.now };
+
+    fn next(&mut self) -> Option<&'a str> {
+        let text = text_at(self.rest)?;
+        self.rest = past(self.rest, text.len() + 1);
+        Some(text)
+    }
+}
+
+/// An address and a size of the memory reservation block, and what is after them.
+#[inline(always)]
+pub(crate) fn reservation(bytes: &[u8]) -> Option<(u64, u64, &[u8])>
+    ensures { specs.pair_and_rest result ≡ specs.entry bytes.now }
+{
+    let (address, rest) = double(bytes)?;
+    let (size, rest) = double(rest)?;
+    Some((address, size, rest))
+}

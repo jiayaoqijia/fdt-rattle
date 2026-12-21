@@ -1,0 +1,123 @@
+-- Copyright 2026 The fdt-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- How a contract sees what the code returns: a reference as the value that it points to.
+
+from Prim.Native.Nat use suc
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, min, take, ℕ, ◌&&◌, ◌++◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌,
+    ⊤, ◌^◌
+from native.List use get_elem?
+from RattleOwnership.References use RefValue
+from Rattle.fdt.specs.Blocks use Tree, before_zero
+from Rattle.fdt.specs.Nodes use Node, is_named, node_at, property, split, walk
+from Rattle.fdt.specs.Values use Area, Cpu, Region, cpus_in, text_of
+from Rattle.fdt.types use node-CellSizes as CellSizes,
+    node-MemoryRegion as MemoryRegion, node-MemoryReservation as MemoryReservation, node-RawReg as RawReg,
+    standard_nodes-MappedArea as MappedArea
+from std.List use map
+
+abbrev pub Bytes : Type 0
+Bytes = RefValue (List ℕ)
+
+abbrev pub here : {A : Type 0} → Option (RefValue A) → Option A
+here None = None
+here (Some it) = Some it.now
+
+-- Something that was read, and what is after it
+abbrev pub and_rest : {A : Type 0} → Option (A × Bytes) → Option (A × List ℕ)
+and_rest None = None
+and_rest (Some it) = Some (it.0, it.1.now)
+
+abbrev pub IsZeroAt : (bytes : List ℕ) → Option ℕ → Type 0
+IsZeroAt bytes None = before_zero bytes ≡ None
+IsZeroAt bytes (Some i) = (before_zero bytes ≡ Some (take i bytes)) × (i < length bytes)
+
+abbrev pub pair_and_rest : Option (ℕ × ℕ × Bytes) → Option ((ℕ × ℕ) × List ℕ)
+pair_and_rest None = None
+pair_and_rest (Some it) = Some ((it.0, it.1), it.2.now)
+
+abbrev pub all_here : {A : Type 0} → List (RefValue A) → List A
+all_here = map (λ it. it.now)
+
+-- What a step to the next node does: there is none, or it is the first of the places, and the nodes `after` are those
+-- that it is in and itself.
+abbrev pub IsStep : Tree → List ℕ → (before : List Node) → Option (Node × Bytes) → (after : List Node) → Type 0
+IsStep tree bytes before None _ = walk (length bytes) tree before bytes ≡ []
+IsStep tree bytes before (Some (node, rest)) after =
+    (depth : ℕ) × (depth ≤ length before) × (after ≡ take depth before ++ [ node ])
+    × (walk (length bytes) tree before bytes
+      ≡ record { within = take depth before; node = node } ∷ walk (length rest.now) tree after rest.now)
+
+abbrev pub at : {A : Type 0} → List A → (index : ℕ) → Option A
+at = get_elem?
+
+-- The first part of a path, and what is after its slash
+abbrev pub IsCut : (path : List ℕ) → Bytes × Option Bytes → Type 0
+IsCut path (part, None) = split path ≡ [ part.now ]
+IsCut path (part, Some rest) = (split path ≡ part.now ∷ split rest.now) × (length rest.now < length path)
+
+-- ---- Looking for a path, while going through all nodes
+
+-- How many names from the root down agree with the parts of the path
+abbrev pub agreeing : (parts names : List (List ℕ)) → ℕ
+agreeing [] _ = 0
+agreeing (_ ∷ _) [] = 0
+agreeing (part ∷ parts) (name ∷ names) = cond (is_named part name) (suc (agreeing parts names)) 0
+
+pub record Route : Type 0 where
+  pub parts : List (List ℕ)
+  pub matched : ℕ
+
+-- The part at which the search is agrees with a name.
+abbrev pub fits : Option (List ℕ) → (name : List ℕ) → Bool
+fits None _ = false
+fits (Some part) name = is_named part name
+
+-- The node with this name, in `depth` others, agrees too.
+abbrev pub goes_on : Route → (depth : ℕ) → (name : List ℕ) → Bool
+goes_on route depth name = leb depth route.matched && fits (get_elem? route.parts depth) name
+
+abbrev pub visited : Route → (depth : ℕ) → (name : List ℕ) → Route
+visited route depth name =
+    record route { matched = cond (goes_on route depth name) (suc depth) (min depth route.matched) }
+
+abbrev pub arrives : Route → (depth : ℕ) → (name : List ℕ) → Bool
+arrives route depth name = goes_on route depth name && eqb (suc depth) (length route.parts)
+
+-- ---- Values
+
+abbrev pub sizes_of : CellSizes → ℕ × ℕ
+sizes_of it = (it.address_cells, it.size_cells)
+
+abbrev pub region_of : MemoryRegion → Region
+region_of it = (it.starting_address, it.size)
+
+abbrev pub raw_region_of : RawReg → List ℕ × List ℕ
+raw_region_of it = (it.address.now, it.size.now)
+
+abbrev pub reservation_of : MemoryReservation → ℕ × ℕ
+reservation_of it = (it.address, it.size)
+
+abbrev pub area_of : MappedArea → Area
+area_of it = record { effective = it.effective_address; physical = it.physical_address; size = it.size }
+
+abbrev pub maybe : {A B : Type 0} → (A → B) → Option A → Option B
+maybe _ None = None
+maybe f (Some it) = Some (f it)
+
+-- What a loop has to know of a list, which is that it is shorter than there are addresses
+abbrev pub few : {A : Type 0} → Option (List A) → Type 0
+few None = ⊤
+few (Some list) = length list < 2 ^ 63
+
+abbrev pub both_here : Bytes × Bytes → List ℕ × List ℕ
+both_here it = (it.0.now, it.1.now)
+
+abbrev pub resolved : (aliases : Node) → (name : List ℕ) → Option Node
+resolved aliases name =
+    elim (text_of (property aliases name)) [ None ↦ None | Some path ↦ node_at aliases.tree path ]
+
+abbrev pub cpus_of : Option (Node × List Node) → List Cpu
+cpus_of None = []
+cpus_of (Some it) = cpus_in it.0 it.1

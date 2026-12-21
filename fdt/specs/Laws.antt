@@ -1,0 +1,53 @@
+-- Copyright 2026 The fdt-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What follows for callers.
+
+from Rattle.fdt.specs.Blocks use Tree, ends_reserved, entries, reservations, tree
+from Rattle.fdt.specs.Laws.Written use
+    entries-split, entries-written, made_of, places-written, read-written, root-written, root_of
+from Rattle.fdt.specs.Nodes use is_whole, places
+from Rattle.fdt.specs.Writing use CanBeWritten, Source, listed, put_entries, seen, strings_of, structure_of, written
+from Rattle.fdt.types use FdtError
+from RattleGenerated.Prelude use List, Ok, Result, length, refl, true, ℕ, ◌++◌, ◌≡◌
+from std.List use map
+from std.Path use ap, sym, ◌∙◌
+
+pub mod Fuel
+pub mod Tokens
+pub mod Written
+
+-- ---- A tree comes back
+
+-- What was written is a tree without a fault, and what is read from it is what was written: the memory reservations,
+-- and all nodes in their order, each with its depth, its name and its properties.
+pub comes_back : (source : Source) → CanBeWritten source
+    → (made : Tree) × (tree (written source) ≡ Ok made) × (is_whole made ≡ true)
+      × (reservations made.reserved ≡ source.reserved) × (map seen (places made) ≡ listed 0 (root_of source))
+comes_back source good =
+    ( made_of source, read-written source good
+    , rw (entries-back.1, root-written source good) refl
+    , entries-back.0
+    , places-written source (made_of source) good refl refl
+    )
+  where
+    all : List ℕ
+    all = put_entries source.reserved (structure_of source ++ strings_of source)
+    entries-back : (entries (length all) all ≡ source.reserved) × (ends_reserved (length all) all ≡ true)
+    entries-back =
+        entries-written source.reserved (structure_of source ++ strings_of source) (length all) good.0
+          (omega (entries-split source.reserved (structure_of source ++ strings_of source)))
+
+-- So two trees with the same bytes are the same, all in all.
+pub nothing_lost : (one other : Source) → CanBeWritten one → CanBeWritten other → written one ≡ written other
+    → (one.reserved ≡ other.reserved) × (listed 0 (root_of one) ≡ listed 0 (root_of other))
+nothing_lost one other good fine is =
+    let a = comes_back one good in
+    let b = comes_back other fine in
+    let same_tree : a.0 ≡ b.0 = go (sym a.1 ∙ ap tree is ∙ b.1) in
+    ( sym a.3 ∙ ap (λ it. reservations it.reserved) same_tree ∙ b.3
+    , sym a.4 ∙ ap (λ it. map seen (places it)) same_tree ∙ b.4
+    )
+  where
+    go : {x y : Tree} → ◌≡◌ {A = Result Tree FdtError} (Ok x) (Ok y) → x ≡ y
+    go is = cc

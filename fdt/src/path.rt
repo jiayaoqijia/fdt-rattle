@@ -1,0 +1,186 @@
+// Copyright 2026 The fdt-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Finding nodes by their path.
+
+use std::marker::Model;
+
+use crate::Fdt;
+use crate::node::FdtNode;
+use crate::parsing::same;
+use crate::walk::step;
+
+/// What is before the first of these bytes, or everything.
+#[inline]
+pub(crate) fn before(bytes: &[u8], byte: u8) -> &[u8]
+    ensures { result.now ≡ specs.before byte bytes.now }
+{
+    let mut i = 0;
+    'bytes: while i < bytes.len() {
+        if bytes[i] == byte {
+            break;
+        }
+        i += 1;
+    }
+    bytes.split_at(i).0
+}
+
+/// Whether a part of a path names this node.
+#[inline]
+pub(crate) fn is_named(part: &[u8], name: &[u8]) -> bool
+    ensures { result ≡ specs.is_named part.now name.now }
+{
+    if before(part, b'@').len() < part.len() { same(part, name) } else { same(part, before(name, b'@')) }
+}
+
+/// The first part of a path, and what is after its slash.
+#[inline]
+fn cut(path: &[u8]) -> (&[u8], Option<&[u8]>)
+    ensures { specs.IsCut path.now result }
+{
+    let first = before(path, b'/');
+    let (_, rest) = path.split_at(first.len());
+    match rest {
+        [_, rest @ ..] => (first, Some(rest)),
+        [] => (first, None),
+    }
+}
+
+/// How many parts a path has.
+fn count(path: &[u8]) -> usize
+    ensures { result ≡ length (specs.split path.now) }
+{
+    let mut rest = path;
+    let mut n = 1;
+    'parts: while let (_, Some(after)) = cut(rest) {
+        n += 1;
+        rest = after;
+    }
+    n
+}
+
+/// One of the parts of a path.
+fn part(path: &[u8], index: usize) -> Option<&[u8]>
+    ensures { specs.here result ≡ specs.at (specs.split path.now) index }
+{
+    let mut rest = path;
+    let mut i = index;
+    'parts: loop {
+        let (first, after) = cut(rest);
+        if i == 0 {
+            return Some(first);
+        }
+        rest = after?;
+        i -= 1;
+    }
+}
+
+/// A path without a slash at its end.
+#[inline]
+fn without_slash(path: &[u8]) -> &[u8]
+    ensures { result.now ≡ specs.without_slash path.now }
+{
+    let len = path.len();
+    if len > 0 && path[len - 1] == b'/' { path.split_at(len - 1).0 } else { path }
+}
+
+/// How much of a path the nodes agree with that one is in. A contract sees the parts of the path and how many of them
+/// these are.
+#[derive(Clone, Copy)]
+pub(crate) struct Route<'p> {
+    path: &'p [u8],
+    count: usize,
+    matched: usize,
+    part: Option<&'p [u8]>,
+    ghost counts: { count ≡ length (specs.split path.now) },
+    ghost has_part: { specs.here part ≡ specs.at (specs.split path.now) matched },
+}
+
+impl<'p> Model for Route<'p> {
+    ghost Value = { specs.Route };
+    ghost Route = { λ path count matched part. record { parts = specs.split path.now; matched = matched } };
+}
+
+impl<'p> Route<'p> {
+    fn new(path: &'p [u8]) -> Route<'p>
+        ensures { result ≡ record { parts = specs.parts path.now; matched = 0 } }
+    {
+        let path = without_slash(path);
+        Route { path, count: count(path), matched: 0, part: part(path, 0) }
+    }
+
+    /// Goes to a node that is in `depth` others. Says whether the path ends there.
+    #[inline]
+    fn visit(&mut self, depth: usize, name: &[u8]) -> bool
+        ensures route { self.new ≡ specs.visited self.old depth name.now }
+        ensures found { result ≡ specs.arrives self.old depth name.now }
+    {
+        if depth < self.matched {
+            self.matched = depth;
+            self.part = part(self.path, depth);
+        }
+        if depth != self.matched {
+            return false;
+        }
+        let Some(next) = self.part else {
+            return false;
+        };
+        if !is_named(next, name) {
+            return false;
+        }
+        self.matched = depth + 1;
+        self.part = part(self.path, self.matched);
+        self.matched == self.count
+    }
+}
+
+/// The nodes with a path. A contract sees those that are left.
+#[derive(Drop)]
+pub struct NodesAt<'b, 'a, 'p> {
+    tree: &'b Fdt<'a>,
+    rest: &'a [u8],
+    within: Vec<FdtNode<'b, 'a>>,
+    route: Route<'p>,
+    ghost agrees: { 0 < length rest.now → route.matched ≡ specs.agreeing route.parts (specs.names within) },
+}
+
+impl<'b, 'a, 'p> Model for NodesAt<'b, 'a, 'p> {
+    ghost Value = { List specs.Node };
+    ghost NodesAt = {
+        λ tree rest within route.
+            specs.nodes_of (specs.those (specs.is_reached route.parts)
+                (specs.walk (length rest.now) tree.now within rest.now))
+    };
+}
+
+pub(crate) fn nodes_at<'b, 'a, 'p>(tree: &'b Fdt<'a>, path: &'p [u8]) -> NodesAt<'b, 'a, 'p>
+    ensures few { length result < 2 ^ 63 }
+    ensures value { result ≡ specs.nodes_at tree.now path.now }
+{
+    NodesAt { tree, rest: tree.structure, within: Vec::new(), route: Route::new(path) }
+}
+
+pub(crate) fn node_at<'b, 'a>(tree: &'b Fdt<'a>, path: &[u8]) -> Option<FdtNode<'b, 'a>>
+    ensures { result ≡ specs.node_at tree.now path.now }
+{
+    nodes_at(tree, path).next()
+}
+
+impl<'b, 'a, 'p> Iterator for NodesAt<'b, 'a, 'p> {
+    type Item = FdtNode<'b, 'a>;
+
+    ghost next_gives = { specs.iter.Lifted specs.iter.YieldsFirst };
+    ghost remaining = { specs.remaining.from_first λ it. it };
+
+    fn next(&mut self) -> Option<FdtNode<'b, 'a>> {
+        'nodes: while let Some((node, rest)) = step(self.tree, self.rest, &mut self.within) {
+            self.rest = rest;
+            let depth = self.within.len() - 1;
+            if self.route.visit(depth, node.name.as_bytes()) {
+                return Some(node);
+            }
+        }
+        self.rest = &[];
+        None
+    }
+}

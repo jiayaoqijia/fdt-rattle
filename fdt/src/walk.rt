@@ -1,0 +1,261 @@
+// Copyright 2026 The fdt-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Going through the structure block.
+
+use std::marker::Model;
+
+use crate::Fdt;
+use crate::node::FdtNode;
+use crate::parsing::{Token, reservation, string_at, token};
+
+/// What is after the properties at the start of a node's body.
+#[inline]
+pub(crate) fn contents(body: &[u8]) -> &[u8]
+    ensures { result.now ≡ specs.contents body.now }
+{
+    let mut rest = body;
+    'tokens: loop {
+        match token(rest) {
+            Some((Token::Nop, after)) => rest = after,
+            Some((Token::Prop(_, _), after)) => rest = after,
+            _ => return rest,
+        }
+    }
+}
+
+/// What is after a node, from what is after its properties.
+#[inline]
+pub(crate) fn past_node(bytes: &[u8]) -> Option<&[u8]>
+    ensures { specs.here result ≡ specs.past_node (length bytes.now) 0 bytes.now }
+{
+    let mut rest = bytes;
+    let mut inner = 0usize;
+    'tokens: loop {
+        match token(rest)? {
+            (Token::Nop, after) => rest = after,
+            (Token::BeginNode(_), after) => {
+                inner += 1;
+                rest = contents(after);
+            }
+            (Token::EndNode, after) => {
+                if inner == 0 {
+                    return Some(after);
+                }
+                inner -= 1;
+                rest = after;
+            }
+            _ => return None,
+        }
+    }
+}
+
+/// The next node, and what is after its properties. `within` has the nodes that it is in, and then itself too.
+#[inline]
+pub(crate) fn step<'b, 'a>(
+    tree: &'b Fdt<'a>,
+    bytes: &'a [u8],
+    within: &mut Vec<FdtNode<'b, 'a>>,
+) -> Option<(FdtNode<'b, 'a>, &'a [u8])>
+    ensures { specs.IsStep tree.now bytes.now within.old result within.new }
+{
+    let mut rest = bytes;
+    'tokens: loop {
+        match token(rest)? {
+            (Token::Nop, after) => rest = after,
+            (Token::EndNode, after) => {
+                if within.len() <= 1 {
+                    return None;
+                }
+                let _ = within.pop();
+                rest = after;
+            }
+            (Token::BeginNode(name), after) => {
+                let count = within.len();
+                let parent = if count == 0 { None } else { Some(within[count - 1].body) };
+                let node = FdtNode { name, tree, body: after, parent };
+                within.push(node);
+                return Some((node, contents(after)));
+            }
+            _ => return None,
+        }
+    }
+}
+
+/// All nodes of a tree. A contract sees those that are left.
+#[derive(Drop)]
+pub struct AllNodes<'b, 'a> {
+    pub(crate) tree: &'b Fdt<'a>,
+    pub(crate) rest: &'a [u8],
+    pub(crate) within: Vec<FdtNode<'b, 'a>>,
+}
+
+impl<'b, 'a> Model for AllNodes<'b, 'a> {
+    ghost Value = { List specs.Node };
+    ghost AllNodes = {
+        λ tree rest within.
+            specs.map specs.shown (specs.nodes_of (specs.walk (length rest.now) tree.now within rest.now))
+    };
+}
+
+impl<'b, 'a> Iterator for AllNodes<'b, 'a> {
+    type Item = FdtNode<'b, 'a>;
+
+    ghost next_gives = { specs.iter.Lifted specs.iter.YieldsFirst };
+    ghost remaining = { specs.remaining.from_first λ it. it };
+
+    #[inline]
+    fn next(&mut self) -> Option<FdtNode<'b, 'a>> {
+        match step(self.tree, self.rest, &mut self.within) {
+            Some((node, rest)) => {
+                self.rest = rest;
+                Some(shown(node))
+            }
+            None => {
+                self.rest = &[];
+                None
+            }
+        }
+    }
+}
+
+/// The root is called `/` among all nodes.
+#[inline(always)]
+fn shown<'b, 'a>(node: FdtNode<'b, 'a>) -> FdtNode<'b, 'a>
+    ensures { result ≡ specs.shown node }
+{
+    let mut node = node;
+    if node.name.len() == 0 {
+        node.name = "/";
+    }
+    node
+}
+
+/// All nodes of a tree with their depth. A contract sees those that are left.
+#[derive(Drop)]
+pub struct NodesWithDepth<'b, 'a> {
+    pub(crate) tree: &'b Fdt<'a>,
+    pub(crate) rest: &'a [u8],
+    pub(crate) within: Vec<FdtNode<'b, 'a>>,
+}
+
+impl<'b, 'a> Model for NodesWithDepth<'b, 'a> {
+    ghost Value = { List (ℕ × specs.Node) };
+    ghost NodesWithDepth = {
+        λ tree rest within. specs.map specs.with_depth (specs.walk (length rest.now) tree.now within rest.now)
+    };
+}
+
+impl<'b, 'a> Iterator for NodesWithDepth<'b, 'a> {
+    type Item = (usize, FdtNode<'b, 'a>);
+
+    ghost next_gives = { specs.iter.Lifted specs.iter.YieldsFirst };
+    ghost remaining = { specs.remaining.from_first λ it. it };
+
+    #[inline]
+    fn next(&mut self) -> Option<(usize, FdtNode<'b, 'a>)> {
+        match step(self.tree, self.rest, &mut self.within) {
+            Some((node, rest)) => {
+                self.rest = rest;
+                Some((self.within.len() - 1, shown(node)))
+            }
+            None => {
+                self.rest = &[];
+                None
+            }
+        }
+    }
+}
+
+// ---- Whether everything is as it should be
+
+/// The memory reservations have an end.
+pub(crate) fn ends_reserved(bytes: &[u8]) -> bool
+    ensures { result ≡ specs.ends_reserved (length bytes.now) bytes.now }
+{
+    let mut rest = bytes;
+    'entries: while let Some((address, size, after)) = reservation(rest) {
+        if address == 0 && size == 0 {
+            return true;
+        }
+        rest = after;
+    }
+    false
+}
+
+/// What is after a node's properties, if all of them have a name.
+fn sound_properties<'a>(strings: &[u8], body: &'a [u8]) -> Option<&'a [u8]>
+    ensures { specs.here result ≡ specs.sound_properties (length body.now) strings.now body.now }
+{
+    let mut rest = body;
+    'tokens: loop {
+        match token(rest)? {
+            (Token::Nop, after) => rest = after,
+            (Token::Prop(_, offset), after) => {
+                let _ = string_at(strings, offset)?;
+                rest = after;
+            }
+            _ => return Some(rest),
+        }
+    }
+}
+
+fn is_end(bytes: &[u8]) -> bool
+    ensures { result ≡ specs.is_end (length bytes.now) bytes.now }
+{
+    let mut rest = bytes;
+    'tokens: loop {
+        match token(rest) {
+            Some((Token::Nop, after)) => rest = after,
+            Some((Token::End, after)) => return after.len() == 0,
+            _ => return false,
+        }
+    }
+}
+
+/// From within the root, everything is in order up to the end.
+fn closes(strings: &[u8], bytes: &[u8]) -> bool
+    ensures { result ≡ specs.closes (length bytes.now) 0 strings.now bytes.now }
+{
+    let mut rest = bytes;
+    let mut inner = 0usize;
+    'tokens: loop {
+        match token(rest) {
+            Some((Token::Nop, after)) => rest = after,
+            Some((Token::BeginNode(_), after)) => match sound_properties(strings, after) {
+                Some(after) => {
+                    inner += 1;
+                    rest = after;
+                }
+                None => return false,
+            },
+            Some((Token::EndNode, after)) => {
+                if inner == 0 {
+                    return is_end(after);
+                }
+                inner -= 1;
+                rest = after;
+            }
+            _ => return false,
+        }
+    }
+}
+
+/// There is one node with all others in it, and then the end.
+pub(crate) fn has_root(strings: &[u8], bytes: &[u8]) -> bool
+    ensures { result ≡ specs.has_root (length bytes.now) strings.now bytes.now }
+{
+    let mut rest = bytes;
+    'tokens: loop {
+        match token(rest) {
+            Some((Token::Nop, after)) => rest = after,
+            Some((Token::BeginNode(_), after)) => {
+                return match sound_properties(strings, after) {
+                    Some(after) => closes(strings, after),
+                    None => false,
+                };
+            }
+            _ => return false,
+        }
+    }
+}

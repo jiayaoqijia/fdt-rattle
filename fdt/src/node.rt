@@ -1,0 +1,523 @@
+// Copyright 2026 The fdt-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! A node, its properties, and the nodes in it.
+
+use std::marker::Model;
+
+use crate::Fdt;
+use crate::parsing::{Token, cell, double, reservation, same, string_at, token};
+use crate::standard_nodes::Compatible;
+use crate::walk::{contents, past_node};
+
+/// A node of a tree.
+#[derive(Clone, Copy)]
+pub struct FdtNode<'b, 'a> {
+    pub(crate) name: &'a str,
+    pub(crate) tree: &'b Fdt<'a>,
+    pub(crate) body: &'a [u8],
+    pub(crate) parent: Option<&'a [u8]>,
+}
+
+impl<'b, 'a> Model for FdtNode<'b, 'a> {
+    ghost Value = { specs.Node };
+    ghost FdtNode = {
+        λ name tree body parent.
+            record { tree = tree.now; name = name.now; body = body.now; parent = specs.here parent }
+    };
+}
+
+/// A property of a node.
+#[derive(Clone, Copy)]
+pub struct NodeProperty<'a> {
+    pub name: &'a str,
+    pub value: &'a [u8],
+}
+
+impl<'a> Model for NodeProperty<'a> {
+    ghost Value = { specs.Property };
+    ghost NodeProperty = { λ name value. record { name = name.now; value = value.now } };
+}
+
+impl<'a> NodeProperty<'a> {
+    /// A value of four or eight bytes, as a number.
+    pub fn as_usize(self) -> Option<usize>
+        ensures { result ≡ specs.whole_number self.value }
+    {
+        if self.value.len() == 4 {
+            let (value, _) = cell(self.value)?;
+            return Some(value as usize);
+        }
+        if self.value.len() == 8 {
+            let (value, _) = double(self.value)?;
+            return Some(value as usize);
+        }
+        None
+    }
+
+    /// The value as a text, without the zeros at its end.
+    pub fn as_str(self) -> Option<&'a str>
+        ensures { specs.here result ≡ specs.text self.value }
+    {
+        text(self.value)
+    }
+
+    /// The first four bytes of the value, as a number.
+    pub(crate) fn first_cell(self) -> Option<u32>
+        ensures { result ≡ specs.first_cell self.value }
+    {
+        let (value, _) = cell(self.value)?;
+        Some(value)
+    }
+}
+
+/// A value as a text, without the zeros at its end.
+pub(crate) fn text(value: &[u8]) -> Option<&str>
+    ensures { specs.here result ≡ specs.text value.now }
+{
+    let mut size = value.len();
+    'zeros: while size > 0 && value[size - 1] == 0 {
+        size -= 1;
+    }
+    match std::str::from_utf8(value.split_at(size).0) {
+        Ok(text) => Some(text),
+        Err(_) => None,
+    }
+}
+
+/// The properties of a node. A contract sees those that are left.
+#[derive(Clone, Copy)]
+pub struct Properties<'a> {
+    strings: &'a [u8],
+    rest: &'a [u8],
+}
+
+impl<'a> Model for Properties<'a> {
+    ghost Value = { List specs.Property };
+    ghost Properties = { λ strings rest. specs.properties_in (length rest.now) strings.now rest.now };
+}
+
+impl<'a> Iterator for Properties<'a> {
+    type Item = NodeProperty<'a>;
+
+    ghost next_gives = { specs.iter.Lifted specs.iter.YieldsFirst };
+    ghost remaining = { specs.remaining.from_first λ it. it };
+
+    #[inline]
+    fn next(&mut self) -> Option<NodeProperty<'a>> {
+        let mut rest = self.rest;
+        'tokens: loop {
+            match token(rest)? {
+                (Token::Nop, after) => rest = after,
+                (Token::Prop(value, offset), after) => {
+                    let name = string_at(self.strings, offset)?;
+                    self.rest = after;
+                    return Some(NodeProperty { name, value });
+                }
+                _ => return None,
+            }
+        }
+    }
+}
+
+/// The nodes in a node. A contract sees those that are left.
+#[derive(Clone, Copy)]
+pub struct Children<'b, 'a> {
+    parent: FdtNode<'b, 'a>,
+    rest: &'a [u8],
+}
+
+impl<'b, 'a> Model for Children<'b, 'a> {
+    ghost Value = { List specs.Node };
+    ghost Children = { λ parent rest. specs.children_in (length rest.now) parent rest.now };
+}
+
+impl<'b, 'a> Iterator for Children<'b, 'a> {
+    type Item = FdtNode<'b, 'a>;
+
+    ghost next_gives = { specs.iter.Lifted specs.iter.YieldsFirst };
+    ghost remaining = { specs.remaining.from_first λ it. it };
+
+    fn next(&mut self) -> Option<FdtNode<'b, 'a>> {
+        let mut rest = self.rest;
+        'tokens: loop {
+            match token(rest)? {
+                (Token::Nop, after) => rest = after,
+                (Token::BeginNode(name), after) => {
+                    self.rest = match past_node(contents(after)) {
+                        Some(rest) => rest,
+                        None => &[],
+                    };
+                    return Some(FdtNode { name, tree: self.parent.tree, body: after, parent: Some(self.parent.body) });
+                }
+                _ => return None,
+            }
+        }
+    }
+}
+
+/// How many cells of four bytes an address and a size have.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CellSizes {
+    pub address_cells: usize,
+    pub size_cells: usize,
+}
+
+impl Default for CellSizes {
+    fn default() -> CellSizes {
+        CellSizes { address_cells: 2, size_cells: 1 }
+    }
+}
+
+impl<'b, 'a> FdtNode<'b, 'a> {
+    /// The name with the address, such as `uart@10000000`. That of the root is `/` in lists of all nodes, and empty
+    /// otherwise.
+    pub fn name(self) -> &'a str
+        ensures { result.now ≡ self.name }
+    {
+        self.name
+    }
+
+    /// The properties, in their order.
+    pub fn properties(self) -> Properties<'a>
+        ensures few { length result < 2 ^ 63 }
+        ensures value { result ≡ specs.properties self }
+    {
+        Properties { strings: self.tree.strings, rest: self.body }
+    }
+
+    /// The first property with this name.
+    pub fn property(self, name: &str) -> Option<NodeProperty<'a>>
+        ensures { result ≡ specs.property self name.now }
+    {
+        self.first_named(name.as_bytes())
+    }
+
+    pub(crate) fn first_named(self, name: &[u8]) -> Option<NodeProperty<'a>>
+        ensures { result ≡ specs.property self name.now }
+    {
+        for property in self.properties() {
+            if same(property.name.as_bytes(), name) {
+                return Some(property);
+            }
+        }
+        None
+    }
+
+    /// The nodes in this one, without those in them.
+    pub fn children(self) -> Children<'b, 'a>
+        ensures few { length result < 2 ^ 63 }
+        ensures value { result ≡ specs.children self }
+    {
+        Children { parent: self, rest: contents(self.body) }
+    }
+
+    /// The regions of `reg`, or `None` if there is none or if an address or a size has more than two cells.
+    pub fn reg(self) -> Option<Regions<'a>>
+        ensures value { result ≡ specs.reg self }
+        ensures few { specs.few result }
+    {
+        let sizes = self.parent_cell_sizes();
+        if sizes.address_cells > 2 || sizes.size_cells > 2 {
+            return None;
+        }
+        let property = self.property("reg")?;
+        Some(Regions { address: sizes.address_cells, size: sizes.size_cells, rest: property.value })
+    }
+
+    /// The regions of `reg` as bytes, for any number of cells.
+    pub fn raw_reg(self) -> Option<RawRegions<'a>>
+        ensures value { result ≡ specs.raw_reg self }
+        ensures few { specs.few result }
+    {
+        let sizes = self.parent_cell_sizes();
+        let property = self.property("reg")?;
+        Some(RawRegions { address: sizes.address_cells, size: sizes.size_cells, rest: property.value })
+    }
+
+    /// The texts of `compatible`.
+    pub fn compatible(self) -> Option<Compatible<'a>>
+        ensures { result ≡ specs.compatible self }
+    {
+        let property = self.property("compatible")?;
+        Some(Compatible { data: property.value })
+    }
+
+    /// How many cells addresses and sizes have in the nodes in this one.
+    pub fn cell_sizes(self) -> CellSizes
+        ensures value { specs.sizes_of result ≡ specs.cell_sizes self }
+        ensures small { (result.address_cells < 2 ^ 32) × (result.size_cells < 2 ^ 32) }
+    {
+        CellSizes {
+            address_cells: match self.cell("#address-cells") {
+                Some(count) => count as usize,
+                None => 2,
+            },
+            size_cells: match self.cell("#size-cells") {
+                Some(count) => count as usize,
+                None => 1,
+            },
+        }
+    }
+
+    /// The first cell of a property.
+    fn cell(self, name: &str) -> Option<u32>
+        ensures { result ≡ specs.cell_of (specs.property self name.now) }
+    {
+        self.property(name)?.first_cell()
+    }
+
+    /// The node that this one is in, which has no name here.
+    fn parent_node(self) -> Option<FdtNode<'b, 'a>>
+        ensures { result ≡ specs.parent_node self }
+    {
+        Some(FdtNode { name: "", tree: self.tree, body: self.parent?, parent: None })
+    }
+
+    pub(crate) fn parent_cell_sizes(self) -> CellSizes
+        ensures value { specs.sizes_of result ≡ specs.parent_sizes self }
+        ensures small { (result.address_cells < 2 ^ 32) × (result.size_cells < 2 ^ 32) }
+    {
+        match self.parent_node() {
+            Some(parent) => parent.cell_sizes(),
+            None => CellSizes { address_cells: 2, size_cells: 1 },
+        }
+    }
+
+    /// The node that `interrupt-parent` leads to.
+    pub fn interrupt_parent(self) -> Option<FdtNode<'b, 'a>>
+        ensures { result ≡ specs.interrupt_parent self }
+    {
+        self.tree.find_phandle(self.cell("interrupt-parent")?)
+    }
+
+    /// `#interrupt-cells`
+    pub fn interrupt_cells(self) -> Option<usize>
+        ensures { result ≡ specs.interrupt_cells self }
+    {
+        match self.cell("#interrupt-cells") {
+            Some(count) => Some(count as usize),
+            None => None,
+        }
+    }
+
+    /// The numbers of `interrupts`, each of one or two cells.
+    pub fn interrupts(self) -> Option<Numbers<'a>>
+        ensures value { result ≡ specs.interrupts self }
+        ensures few { specs.few result }
+    {
+        let count = self.parent_interrupt_cells()?;
+        let property = self.property("interrupts")?;
+        Some(Numbers { count, rest: property.value })
+    }
+
+    fn parent_interrupt_cells(self) -> Option<usize>
+        ensures { result ≡ specs.parent_interrupt_cells self }
+    {
+        match self.interrupt_parent() {
+            Some(parent) => parent.interrupt_cells(),
+            None => self.parent_node()?.interrupt_cells(),
+        }
+    }
+}
+
+pub(crate) fn has_phandle(node: FdtNode<'_, '_>, phandle: u32) -> bool
+    ensures { result ≡ specs.has_phandle phandle node }
+{
+    match node.cell("phandle") {
+        Some(it) => it == phandle,
+        None => false,
+    }
+}
+
+fn is_among(text: &str, wanted: &[&str]) -> bool
+    ensures { result ≡ specs.any (specs.same text.now) (specs.all_here wanted.now) }
+{
+    for it in wanted {
+        if same(text.as_bytes(), it.as_bytes()) {
+            return true;
+        }
+    }
+    false
+}
+
+pub(crate) fn is_compatible(node: FdtNode<'_, '_>, wanted: &[&str]) -> bool
+    ensures { result ≡ specs.is_compatible (specs.all_here wanted.now) node }
+{
+    let Some(compatible) = node.compatible() else {
+        return false;
+    };
+    for text in compatible.all() {
+        if is_among(text, wanted) {
+            return true;
+        }
+    }
+    false
+}
+
+// ---- What is in a property
+
+/// A number of one or two cells, and what is after it.
+#[inline]
+pub(crate) fn cells(count: usize, bytes: &[u8]) -> Option<(usize, &[u8])>
+    ensures { specs.and_rest result ≡ specs.cells count bytes.now }
+{
+    if count == 1 {
+        let (value, rest) = cell(bytes)?;
+        return Some((value as usize, rest));
+    }
+    if count == 2 {
+        let (value, rest) = double(bytes)?;
+        return Some((value as usize, rest));
+    }
+    None
+}
+
+/// Numbers of one or two cells. A contract sees those that are left.
+#[derive(Clone, Copy)]
+pub struct Numbers<'a> {
+    pub(crate) count: usize,
+    pub(crate) rest: &'a [u8],
+}
+
+impl<'a> Model for Numbers<'a> {
+    ghost Value = { List ℕ };
+    ghost Numbers = { λ count rest. specs.numbers (length rest.now) count rest.now };
+}
+
+impl<'a> Iterator for Numbers<'a> {
+    type Item = usize;
+
+    ghost next_gives = { specs.iter.Lifted specs.iter.YieldsFirst };
+    ghost remaining = { specs.remaining.from_first λ it. it };
+
+    fn next(&mut self) -> Option<usize> {
+        let (value, rest) = cells(self.count, self.rest)?;
+        self.rest = rest;
+        Some(value)
+    }
+}
+
+/// A region of memory. There is no size if `#size-cells` is 0.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MemoryRegion {
+    pub starting_address: usize,
+    pub size: Option<usize>,
+}
+
+/// The regions of a `reg` property. A contract sees those that are left.
+#[derive(Clone, Copy)]
+pub struct Regions<'a> {
+    pub(crate) address: usize,
+    pub(crate) size: usize,
+    pub(crate) rest: &'a [u8],
+}
+
+impl<'a> Model for Regions<'a> {
+    ghost Value = { List specs.Region };
+    ghost Regions = { λ address size rest. specs.regions (length rest.now) address size rest.now };
+}
+
+impl<'a> Iterator for Regions<'a> {
+    type Item = MemoryRegion;
+
+    ghost next_gives = { specs.iter.Lifted (specs.iter.YieldsFirstBy specs.region_of) };
+    ghost remaining = { specs.remaining.from_first specs.region_of };
+
+    fn next(&mut self) -> Option<MemoryRegion> {
+        let (starting_address, rest) = cells(self.address, self.rest)?;
+        if self.size == 0 {
+            self.rest = rest;
+            return Some(MemoryRegion { starting_address, size: None });
+        }
+        let (size, rest) = cells(self.size, rest)?;
+        self.rest = rest;
+        Some(MemoryRegion { starting_address, size: Some(size) })
+    }
+}
+
+/// An address and a size as bytes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RawReg<'a> {
+    pub address: &'a [u8],
+    pub size: &'a [u8],
+}
+
+/// The regions of a `reg` property as bytes. A contract sees those that are left.
+#[derive(Clone, Copy)]
+pub struct RawRegions<'a> {
+    address: usize,
+    size: usize,
+    rest: &'a [u8],
+    ghost small: { (address < 2 ^ 32) × (size < 2 ^ 32) },
+}
+
+impl<'a> Model for RawRegions<'a> {
+    ghost Value = { List (List ℕ × List ℕ) };
+    ghost RawRegions = { λ address size rest. specs.raw_regions (length rest.now) address size rest.now };
+}
+
+impl<'a> Iterator for RawRegions<'a> {
+    type Item = RawReg<'a>;
+
+    ghost next_gives = { specs.iter.Lifted (specs.iter.YieldsFirstBy specs.raw_region_of) };
+    ghost remaining = { specs.remaining.from_first specs.raw_region_of };
+
+    fn next(&mut self) -> Option<RawReg<'a>> {
+        if self.address + self.size == 0 || self.rest.len() < 4 * self.address + 4 * self.size {
+            return None;
+        }
+        let (address, rest) = self.rest.split_at(4 * self.address);
+        let (size, rest) = rest.split_at(4 * self.size);
+        self.rest = rest;
+        Some(RawReg { address, size })
+    }
+}
+
+/// Memory that must not be used for anything else.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MemoryReservation {
+    address: usize,
+    size: usize,
+}
+
+impl MemoryReservation {
+    pub fn address(&self) -> usize
+        ensures { result ≡ self.now.address }
+    {
+        self.address
+    }
+
+    pub fn size(&self) -> usize
+        ensures { result ≡ self.now.size }
+    {
+        self.size
+    }
+}
+
+/// The memory reservations. A contract sees those that are left.
+#[derive(Clone, Copy)]
+pub struct MemoryReservations<'a> {
+    pub(crate) rest: &'a [u8],
+}
+
+impl<'a> Model for MemoryReservations<'a> {
+    ghost Value = { List (ℕ × ℕ) };
+    ghost MemoryReservations = { λ rest. specs.reservations rest.now };
+}
+
+impl<'a> Iterator for MemoryReservations<'a> {
+    type Item = MemoryReservation;
+
+    ghost next_gives = { specs.iter.Lifted (specs.iter.YieldsFirstBy specs.reservation_of) };
+    ghost remaining = { specs.remaining.from_first specs.reservation_of };
+
+    fn next(&mut self) -> Option<MemoryReservation> {
+        let (address, size, rest) = reservation(self.rest)?;
+        if address == 0 && size == 0 {
+            return None;
+        }
+        self.rest = rest;
+        Some(MemoryReservation { address: address as usize, size: size as usize })
+    }
+}

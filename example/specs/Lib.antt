@@ -1,0 +1,11 @@
+-- Copyright 2026 The fdt-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+mod specs where
+
+from RattleGenerated.Prelude use Bool, List, [], false, leb, ltb, ℕ, ◌&&◌, ◌-◌, ◌∷◌, ◌||◌
+
+-- One of these ranges, each an address and a size, has this address in it.
+abbrev pub covered : (address : ℕ) → List (ℕ × ℕ) → Bool
+covered _ [] = false
+covered address (it ∷ rest) = leb it.0 address && ltb (address - it.0) it.1 || covered address rest
